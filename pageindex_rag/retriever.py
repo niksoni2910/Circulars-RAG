@@ -21,11 +21,10 @@ Pay special attention to:
 
 Select at most {max_docs} circulars.
 
-Return ONLY valid JSON:
+Return ONLY valid JSON. Do not include overall reasoning; give each selected item a brief reason of at most 12 words:
 {{
-  "thinking": "Brief reasoning about which circulars apply and why",
   "selected_docs": [
-    {{"doc_id": "<exact doc_id from catalog>", "reason": "..."}}
+    {{"doc_id": "<exact doc_id from catalog>", "reason": "<brief relevance reason>"}}
   ]
 }}"""
 
@@ -142,13 +141,14 @@ class VectorlessRetriever:
         )
 
     def _select_documents(
-        self, query: str, entries: List[CatalogEntry], batch_size: int = 100
+        self, query: str, entries: List[CatalogEntry], batch_size: int = 16
     ) -> tuple[List[Dict[str, Any]], str]:
         """Select relevant circulars from the catalog using LLM reasoning (batched if large)."""
         valid_ids = {e.doc_id for e in entries}
 
         if len(entries) <= batch_size:
-            return self._select_docs_batch(query, entries, valid_ids)
+            selected, thinking = self._select_docs_batch(query, entries, valid_ids)
+            return selected, thinking or "Matched the question against circular numbers, subjects, and summaries."
 
         # Map-reduce over catalog batches when corpus is large
         candidates: List[Dict[str, Any]] = []
@@ -160,14 +160,27 @@ class VectorlessRetriever:
             if batch_think:
                 thinking_parts.append(batch_think)
 
-        if len(candidates) <= self.config.retrieval.max_docs_to_retrieve:
-            return candidates, " | ".join(thinking_parts)
+        # Reduce winners in bounded batches too; a single final prompt containing
+        # every batch winner can exceed Ollama's default 4K context.
+        while len(candidates) > self.config.retrieval.max_docs_to_retrieve:
+            candidate_ids = {c["doc_id"] for c in candidates}
+            candidate_entries = [e for e in entries if e.doc_id in candidate_ids]
+            reduced: List[Dict[str, Any]] = []
+            for i in range(0, len(candidate_entries), batch_size):
+                batch_sel, batch_think = self._select_docs_batch(
+                    query, candidate_entries[i : i + batch_size], candidate_ids
+                )
+                reduced.extend(batch_sel)
+                if batch_think:
+                    thinking_parts.append(batch_think)
+            # Every selection call returns at most max_docs, so this loop shrinks
+            # large candidate sets until the final shortlist fits one prompt.
+            candidates = reduced
 
-        # Final reduction across batch winners
-        candidate_ids = {c["doc_id"] for c in candidates}
-        candidate_entries = [e for e in entries if e.doc_id in candidate_ids]
-        final_sel, final_think = self._select_docs_batch(query, candidate_entries, candidate_ids)
-        return final_sel, final_think
+        trace = " | ".join(thinking_parts)
+        if not trace:
+            trace = "Catalog screened in bounded batches and the shortlist reduced to the requested documents."
+        return candidates, trace
 
     def _select_docs_batch(
         self, query: str, entries: List[CatalogEntry], valid_ids: Set[str]
@@ -182,6 +195,7 @@ class VectorlessRetriever:
                 {"role": "user", "content": user_prompt},
             ],
             model=self.config.llm.effective_query_model,
+            max_tokens=512,
         )
 
         thinking = result.get("thinking", "") if isinstance(result, dict) else ""

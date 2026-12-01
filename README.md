@@ -33,17 +33,28 @@ source .venv/bin/activate
 
 ### 2. Configure LLM (`.env`)
 
-Copy `.env.example` to `.env` and configure any OpenAI-compatible provider:
+Copy `.env.example` to `.env`. By default, indexing and queries use the local
+Gemma 4 E4B model through Ollama. Install Ollama, then download the model:
 
 ```bash
 cp .env.example .env
+ollama pull gemma4:e4b
 ```
 
-Supported providers:
-- **OpenAI**: `LLM_BASE_URL=https://api.openai.com/v1`, `LLM_MODEL_NAME=gpt-4o-mini`, `LLM_API_KEY=sk-...`
-- **Google Gemini**: `LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/`, `LLM_MODEL_NAME=gemini-2.5-flash`, `LLM_API_KEY=...`
-- **Ollama (local)**: `LLM_BASE_URL=http://localhost:11434/v1`, `LLM_MODEL_NAME=qwen2.5:14b`, `LLM_API_KEY=ollama`
-- **vLLM (local)**: `LLM_BASE_URL=http://localhost:8000/v1`, `LLM_MODEL_NAME=Qwen/Qwen2.5-7B-Instruct`, `LLM_API_KEY=local`
+The default settings are `LLM_BASE_URL=http://localhost:11434/v1`,
+`LLM_MODEL_NAME=gemma4:e4b`, and `LLM_API_KEY=ollama`. The key is a local
+placeholder; Ollama does not require an API key.
+
+Scanned PDFs are read with Tesseract OCR. Install Tesseract with the English
+language data; on Windows, the project detects the standard
+`C:\Program Files\Tesseract-OCR` installation automatically. Set
+`TESSDATA_PREFIX` yourself if it is installed elsewhere.
+
+To use Gemini instead, set `LLM_BASE_URL` to
+`https://generativelanguage.googleapis.com/v1beta/openai/`,
+`LLM_MODEL_NAME=gemini-2.5-flash`, and `LLM_API_KEY` to your Gemini API key.
+OpenAI-compatible providers such as OpenAI and local vLLM remain supported by
+setting the corresponding `LLM_BASE_URL`, `LLM_MODEL_NAME`, and `LLM_API_KEY`.
 
 ### 3. Download and Index Circulars
 

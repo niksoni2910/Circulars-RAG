@@ -12,11 +12,12 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 @dataclass
 class LLMConfig:
-    """OpenAI-compatible LLM configuration (works with OpenAI, Gemini, Ollama, vLLM)."""
+    """OpenAI-compatible LLM configuration (local Ollama by default)."""
 
     api_key: str = ""
-    base_url: str = "https://api.openai.com/v1"
-    model_name: str = "gpt-4o-mini"
+    base_url: str = "http://localhost:11434/v1"
+    model_name: str = "gemma4:e4b"
+
     index_model_name: Optional[str] = None
     query_model_name: Optional[str] = None
     temperature: float = 0.0
@@ -78,8 +79,8 @@ class PipelineConfig:
 
         llm = LLMConfig(
             api_key=os.getenv("LLM_API_KEY", os.getenv("OPENAI_API_KEY", "")),
-            base_url=os.getenv("LLM_BASE_URL", os.getenv("OPENAI_API_BASE", "https://api.openai.com/v1")),
-            model_name=os.getenv("LLM_MODEL_NAME", "gpt-4o-mini"),
+            base_url=os.getenv("LLM_BASE_URL", os.getenv("OPENAI_API_BASE", "http://localhost:11434/v1")),
+            model_name=os.getenv("LLM_MODEL_NAME", "gemma4:e4b"),
             index_model_name=os.getenv("INDEX_MODEL_NAME") or None,
             query_model_name=os.getenv("QUERY_MODEL_NAME") or None,
             temperature=float(os.getenv("LLM_TEMPERATURE", "0.0")),

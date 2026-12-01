@@ -156,7 +156,7 @@ class PageIndexTreeBuilder:
             return nodes
 
         # Otherwise, use LLM to structure pages directly (PageIndex physical_index approach)
-        if page_count <= 15:
+        if page_count <= 2:
             return self._generate_tree_single_pass(pages, metadata)
         return self._generate_tree_multi_pass(pages, metadata)
 
@@ -170,7 +170,7 @@ class PageIndexTreeBuilder:
     def _generate_tree_single_pass(
         self, pages: List[PageContent], metadata: CircularMetadata
     ) -> List[PageNode]:
-        tagged_text = self._format_tagged_pages(pages)
+        tagged_text = self._format_tagged_pages(pages, max_chars_per_page=1500)
         sys_prompt = TREE_GENERATION_SYSTEM_PROMPT.format(page_count=len(pages))
         user_prompt = (
             f"Filename: {metadata.filename}\n"
@@ -208,7 +208,7 @@ class PageIndexTreeBuilder:
         return nodes
 
     def _generate_tree_multi_pass(
-        self, pages: List[PageContent], metadata: CircularMetadata, batch_size: int = 12
+        self, pages: List[PageContent], metadata: CircularMetadata, batch_size: int = 2
     ) -> List[PageNode]:
         all_nodes: List[PageNode] = []
         first_batch = pages[:batch_size]
@@ -216,7 +216,7 @@ class PageIndexTreeBuilder:
 
         for start in range(batch_size, len(pages), batch_size):
             batch = pages[start : start + batch_size]
-            tagged_text = self._format_tagged_pages(batch, max_chars_per_page=4500)
+            tagged_text = self._format_tagged_pages(batch, max_chars_per_page=1500)
             existing_titles = [
                 {"title": n.title, "start_index": n.start_index, "end_index": n.end_index}
                 for n in all_nodes[-10:]

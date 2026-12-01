@@ -3,6 +3,7 @@
 import re
 import hashlib
 import logging
+import os
 import threading
 from pathlib import Path
 from typing import List, Dict, Any, Tuple
@@ -13,6 +14,23 @@ from .models import PageContent, CircularMetadata
 
 logger = logging.getLogger(__name__)
 _OCR_LOCK = threading.Lock()
+
+
+def _configure_tesseract() -> None:
+    """Pick up the standard Windows Tesseract install when it is not on PATH."""
+    candidates = [
+        Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Tesseract-OCR",
+        Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Tesseract-OCR",
+    ]
+    for install_dir in candidates:
+        tessdata = install_dir / "tessdata"
+        if (install_dir / "tesseract.exe").exists() and (tessdata / "eng.traineddata").exists():
+            os.environ.setdefault("TESSDATA_PREFIX", str(tessdata))
+            os.environ["PATH"] = str(install_dir) + os.pathsep + os.environ.get("PATH", "")
+            return
+
+
+_configure_tesseract()
 
 # Patterns tailored to NPCI / RBI / UPI circulars
 CIRCULAR_NO_PATTERNS = [
@@ -45,7 +63,7 @@ def make_doc_id(pdf_path: Path) -> str:
     return f"{stem}_{short_hash}"
 
 
-def extract_pdf_pages(pdf_path: Path, ocr_dpi: int = 200) -> Tuple[List[PageContent], List[List[Any]]]:
+def extract_pdf_pages(pdf_path: Path, ocr_dpi: int = 150) -> Tuple[List[PageContent], List[List[Any]]]:
     """
     Extract 1-based physical pages and embedded PDF bookmarks (TOC) from a PDF.
     Automatically falls back to PyMuPDF + Tesseract OCR on scanned/image-only pages.

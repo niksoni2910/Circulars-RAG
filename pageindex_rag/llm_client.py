@@ -42,6 +42,9 @@ class LLMClient:
         }
         if json_mode:
             kwargs["response_format"] = {"type": "json_object"}
+        if "localhost:11434" in self.config.base_url or "127.0.0.1:11434" in self.config.base_url:
+            # Gemma 4's reasoning can consume a short JSON response budget.
+            kwargs["reasoning_effort"] = "none"
 
         try:
             response = self.client.chat.completions.create(**kwargs)
