@@ -69,7 +69,15 @@ class PageIndexCatalog:
         """Persist catalog.json sorted by filename."""
         sorted_entries = sorted(entries, key=lambda e: e.filename.lower())
         payload = [e.model_dump() for e in sorted_entries]
-        self.catalog_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        partial = self.catalog_path.with_suffix(".json.part")
+        partial.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        partial.replace(self.catalog_path)  # never leaves a half-written catalog
+
+    def remove_documents(self, doc_ids) -> None:
+        """Drop entries from the catalog. Tree JSON files are kept."""
+        drop = set(doc_ids)
+        if drop:
+            self.save_catalog([e for e in self.load_catalog() if e.doc_id not in drop])
 
     def format_for_llm(self, entries: Optional[List[CatalogEntry]] = None) -> str:
         """Format catalog entries into a compact list for Stage-1 LLM reasoning."""

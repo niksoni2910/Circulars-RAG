@@ -45,14 +45,21 @@ Supported providers:
 - **Ollama (local)**: `LLM_BASE_URL=http://localhost:11434/v1`, `LLM_MODEL_NAME=qwen2.5:14b`, `LLM_API_KEY=ollama`
 - **vLLM (local)**: `LLM_BASE_URL=http://localhost:8000/v1`, `LLM_MODEL_NAME=Qwen/Qwen2.5-7B-Instruct`, `LLM_API_KEY=local`
 
-### 3. Index Circulars
+### 3. Download and Index Circulars
+
+```bash
+python download_npci_circulars.py   # fetch new and revised circulars
+python batch_index.py --dry-run     # preview the index changes
+python batch_index.py --workers 4   # apply them
+```
+
+With no `--input-dir`, `batch_index.py` syncs the catalog with `circulars/manifest.csv`:
+new and revised circulars are indexed, and withdrawn ones are removed from the
+catalog (`--include-withdrawn` keeps them). Other modes:
 
 ```bash
 # Index the 5 sample circulars first
 python batch_index.py --input-dir test_files
-
-# Index all 191 circulars (with 4 concurrent workers)
-python batch_index.py --workers 4
 
 # Or build structural heuristic trees offline without LLM calls
 python batch_index.py --no-llm
