@@ -19,3 +19,6 @@ venv/
 
 # Source PDFs (kept out of Git)
 circulars/
+
+# New PDFs copied by each downloader run
+updates/
