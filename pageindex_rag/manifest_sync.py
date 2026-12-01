@@ -146,7 +146,11 @@ def plan_sync(
                 claimed.add(entry.doc_id)
 
     leftovers = [e for e in entries.values() if e.doc_id not in claimed]
-    candidates = {i: pdf for i, (pdf, _) in records.items() if pdf.is_file()}
+    # PDFs that already have their own tree need no match (and no repeat OCR).
+    candidates = {
+        i: pdf for i, (pdf, _) in records.items()
+        if pdf.is_file() and not catalog.has_document(make_doc_id(pdf))
+    }
     text_matches = _match_by_text(catalog, leftovers, candidates)
     for record_id, entry in text_matches.items():
         owned.setdefault(record_id, []).append(entry)
