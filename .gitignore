@@ -1,0 +1,21 @@
+# Environment & secrets
+.env
+.env.local
+
+# Pipeline outputs
+outputs/
+
+# Python cache & virtual environments
+__pycache__/
+*.pyc
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+
+# OS files
+.DS_Store
+
+# Source PDFs (kept out of Git)
+circulars/

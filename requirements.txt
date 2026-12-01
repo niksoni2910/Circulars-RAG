@@ -1,0 +1,10 @@
+# Core PDF & Data Modeling
+pymupdf>=1.24.0
+pydantic>=2.6.0
+python-dotenv>=1.0.0
+
+# OpenAI-compatible LLM client (works with OpenAI, Gemini, Ollama, vLLM, OpenRouter)
+openai>=1.30.0
+
+# Testing
+pytest>=8.0.0

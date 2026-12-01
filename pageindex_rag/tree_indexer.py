@@ -1,0 +1,480 @@
+"""PageIndex hierarchical tree builder for circular PDFs (vectorless)."""
+
+import re
+import logging
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import List, Dict, Any, Optional, Tuple
+
+from .config import PipelineConfig
+from .llm_client import LLMClient
+from .models import PageContent, PageNode, CircularMetadata, DocumentTree
+from .pdf_extractor import extract_pdf_pages, extract_circular_metadata
+
+logger = logging.getLogger(__name__)
+
+
+TREE_GENERATION_SYSTEM_PROMPT = """You are a PageIndex document structuring expert for financial & regulatory circulars (such as NPCI UPI circulars).
+Your job is to convert a document's pages into a hierarchical PageIndex tree (JSON) so an LLM can navigate it without vector embeddings.
+
+Rules:
+1. Every page is wrapped in <physical_index_N> ... </physical_index_N> where N is the 1-based physical page number.
+2. Identify logical sections, subsections, and annexures (e.g., Header & Subject, Background / Purpose, Key Directives / Limits / Rules, Compliance & Timelines, Annexure A/B, etc.).
+3. Each node MUST have:
+   - "title": clear, descriptive section title
+   - "start_index": integer 1-based start page
+   - "end_index": integer 1-based end page (>= start_index)
+   - "summary": concise 1-3 sentence summary capturing key rules, limits, entities, dates, or tables in this section
+   - "nodes": list of child nodes (can be empty [])
+4. Cover all pages from 1 to {page_count} without gaps.
+5. Also extract/refine circular metadata:
+   - "circular_number": official circular number (e.g. "NPCI/UPI/OC No. 192/2023-24")
+   - "date": issue date
+   - "subject": official subject line
+   - "doc_description": 2-3 sentence overall summary of what this circular mandates and who it applies to.
+
+Return ONLY valid JSON with this exact schema:
+{{
+  "circular_number": "...",
+  "date": "...",
+  "subject": "...",
+  "doc_description": "...",
+  "structure": [
+    {{
+      "title": "...",
+      "start_index": 1,
+      "end_index": 1,
+      "summary": "...",
+      "nodes": []
+    }}
+  ]
+}}"""
+
+
+TREE_CONTINUE_SYSTEM_PROMPT = """You are continuing a PageIndex hierarchical tree for a long circular/manual.
+You are given the existing tree structure discovered so far and the next batch of pages wrapped in <physical_index_N> ... </physical_index_N>.
+Identify new sections/subsections in these pages and return ONLY valid JSON:
+{{
+  "structure": [
+    {{
+      "title": "...",
+      "start_index": <int>,
+      "end_index": <int>,
+      "summary": "...",
+      "nodes": []
+    }}
+  ]
+}}"""
+
+
+NODE_SUMMARY_PROMPT = """Summarize the following section from an NPCI UPI circular in 1-3 concise sentences.
+Focus on specific rules, transaction limits, timelines, applicability, and definitions.
+
+Section Title: {title}
+Content (Pages {start_index}-{end_index}):
+{text}
+
+Return ONLY the summary text (no preamble)."""
+
+
+class PageIndexTreeBuilder:
+    """Builds a PageIndex DocumentTree from a circular PDF."""
+
+    def __init__(self, config: PipelineConfig, llm_client: Optional[LLMClient] = None):
+        self.config = config
+        self.llm = llm_client
+
+    def build_from_pdf(self, pdf_path: Path, use_llm: Optional[bool] = None) -> DocumentTree:
+        """
+        Extract pages from a PDF and build its PageIndex DocumentTree.
+
+        Args:
+            pdf_path: Path to the circular PDF.
+            use_llm: Override whether to use LLM for tree/summary generation.
+                     Defaults to True if llm_client is provided and configured.
+        """
+        pages, toc = extract_pdf_pages(pdf_path)
+        metadata = extract_circular_metadata(pdf_path, pages)
+
+        if use_llm is None:
+            should_use_llm = self.llm is not None and self.config.llm.is_configured
+        else:
+            should_use_llm = use_llm and self.llm is not None
+
+        indexing_mode = "llm" if should_use_llm else "heuristic"
+
+        if not pages:
+            return DocumentTree(
+                metadata=metadata,
+                structure=[],
+                pages=[],
+                indexed_at=datetime.now(timezone.utc).isoformat(),
+                indexing_mode=indexing_mode,
+            )
+
+        if should_use_llm:
+            structure = self._build_with_llm(pages, toc, metadata)
+        else:
+            structure = self._build_heuristic(pages, toc, metadata)
+
+        # Normalize bounds and assign hierarchical node IDs
+        structure = self._normalize_and_assign_ids(structure, len(pages))
+
+        # Ensure doc_description is populated
+        if not metadata.doc_description:
+            metadata.doc_description = self._fallback_doc_description(metadata, pages)
+
+        return DocumentTree(
+            metadata=metadata,
+            structure=structure,
+            pages=pages,
+            indexed_at=datetime.now(timezone.utc).isoformat(),
+            indexing_mode=indexing_mode,
+        )
+
+    # ------------------------------------------------------------------
+    # LLM-based PageIndex Tree Construction
+    # ------------------------------------------------------------------
+
+    def _build_with_llm(
+        self,
+        pages: List[PageContent],
+        toc: List[List[Any]],
+        metadata: CircularMetadata,
+    ) -> List[PageNode]:
+        page_count = len(pages)
+
+        # If PDF has rich embedded bookmarks, convert them first and enrich summaries
+        if len(toc) >= 3:
+            logger.info("Using embedded PDF TOC (%d entries) for %s", len(toc), metadata.filename)
+            nodes = self._toc_to_nodes(toc, page_count)
+            nodes = self._split_large_nodes(nodes, pages)
+            if self.config.indexing.add_node_summary:
+                self._enrich_node_summaries_llm(nodes, pages)
+            if self.config.indexing.add_doc_description and not metadata.doc_description:
+                metadata.doc_description = self._generate_doc_description_llm(metadata, nodes, pages)
+            return nodes
+
+        # Otherwise, use LLM to structure pages directly (PageIndex physical_index approach)
+        if page_count <= 15:
+            return self._generate_tree_single_pass(pages, metadata)
+        return self._generate_tree_multi_pass(pages, metadata)
+
+    def _format_tagged_pages(self, pages: List[PageContent], max_chars_per_page: int = 6000) -> str:
+        parts = []
+        for p in pages:
+            txt = p.text[:max_chars_per_page]
+            parts.append(f"<physical_index_{p.page_number}>\n{txt}\n</physical_index_{p.page_number}>")
+        return "\n\n".join(parts)
+
+    def _generate_tree_single_pass(
+        self, pages: List[PageContent], metadata: CircularMetadata
+    ) -> List[PageNode]:
+        tagged_text = self._format_tagged_pages(pages)
+        sys_prompt = TREE_GENERATION_SYSTEM_PROMPT.format(page_count=len(pages))
+        user_prompt = (
+            f"Filename: {metadata.filename}\n"
+            f"Total Pages: {len(pages)}\n\n"
+            f"{tagged_text}"
+        )
+
+        result = self.llm.chat_json(
+            messages=[
+                {"role": "system", "content": sys_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            model=self.config.llm.effective_index_model,
+        )
+
+        # Update metadata if LLM extracted cleaner values
+        if isinstance(result, dict):
+            if result.get("circular_number"):
+                metadata.circular_number = str(result["circular_number"]).strip()
+            if result.get("date"):
+                metadata.date = str(result["date"]).strip()
+            if result.get("subject"):
+                metadata.subject = str(result["subject"]).strip()
+            if result.get("doc_description"):
+                metadata.doc_description = str(result["doc_description"]).strip()
+            raw_nodes = result.get("structure", [])
+        elif isinstance(result, list):
+            raw_nodes = result
+        else:
+            raw_nodes = []
+
+        nodes = self._parse_raw_nodes(raw_nodes, len(pages))
+        if not nodes:
+            return self._build_heuristic(pages, [], metadata)
+        return nodes
+
+    def _generate_tree_multi_pass(
+        self, pages: List[PageContent], metadata: CircularMetadata, batch_size: int = 12
+    ) -> List[PageNode]:
+        all_nodes: List[PageNode] = []
+        first_batch = pages[:batch_size]
+        all_nodes.extend(self._generate_tree_single_pass(first_batch, metadata))
+
+        for start in range(batch_size, len(pages), batch_size):
+            batch = pages[start : start + batch_size]
+            tagged_text = self._format_tagged_pages(batch, max_chars_per_page=4500)
+            existing_titles = [
+                {"title": n.title, "start_index": n.start_index, "end_index": n.end_index}
+                for n in all_nodes[-10:]
+            ]
+            user_prompt = (
+                f"Document: {metadata.filename} (Total {len(pages)} pages)\n"
+                f"Previous sections: {existing_titles}\n\n"
+                f"Next pages ({batch[0].page_number}-{batch[-1].page_number}):\n{tagged_text}"
+            )
+            try:
+                result = self.llm.chat_json(
+                    messages=[
+                        {"role": "system", "content": TREE_CONTINUE_SYSTEM_PROMPT},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    model=self.config.llm.effective_index_model,
+                )
+                raw_nodes = result.get("structure", []) if isinstance(result, dict) else []
+                parsed = self._parse_raw_nodes(raw_nodes, len(pages))
+                all_nodes.extend(parsed)
+            except Exception as exc:
+                logger.warning("Multi-pass tree batch failed (%s), using heuristic fallback for pages %d-%d",
+                               exc, batch[0].page_number, batch[-1].page_number)
+                all_nodes.append(
+                    PageNode(
+                        node_id="tmp",
+                        title=f"Pages {batch[0].page_number}-{batch[-1].page_number}",
+                        start_index=batch[0].page_number,
+                        end_index=batch[-1].page_number,
+                        summary=batch[0].text[:250].replace("\n", " "),
+                    )
+                )
+
+        return all_nodes
+
+    def _enrich_node_summaries_llm(self, nodes: List[PageNode], pages: List[PageContent]) -> None:
+        for node in nodes:
+            if not node.summary:
+                section_text = "\n\n".join(
+                    p.text for p in pages if node.start_index <= p.page_number <= node.end_index
+                )[:6000]
+                if section_text.strip():
+                    try:
+                        node.summary = self.llm.chat(
+                            messages=[
+                                {
+                                    "role": "user",
+                                    "content": NODE_SUMMARY_PROMPT.format(
+                                        title=node.title,
+                                        start_index=node.start_index,
+                                        end_index=node.end_index,
+                                        text=section_text,
+                                    ),
+                                }
+                            ],
+                            model=self.config.llm.effective_index_model,
+                            max_tokens=250,
+                        )
+                    except Exception as exc:
+                        logger.warning("Failed to summarize node '%s': %s", node.title, exc)
+                        node.summary = section_text[:200].replace("\n", " ")
+            if node.nodes:
+                self._enrich_node_summaries_llm(node.nodes, pages)
+
+    def _generate_doc_description_llm(
+        self, metadata: CircularMetadata, nodes: List[PageNode], pages: List[PageContent]
+    ) -> str:
+        outline = "\n".join(f"- {n.title} (p.{n.start_index}-{n.end_index}): {n.summary}" for n in nodes[:15])
+        head_text = pages[0].text[:1500] if pages else ""
+        try:
+            return self.llm.chat(
+                messages=[
+                    {
+                        "role": "user",
+                        "content": (
+                            f"Write a concise 2-3 sentence description of this NPCI circular for a search catalog.\n"
+                            f"Circular: {metadata.circular_number} | Date: {metadata.date} | Subject: {metadata.subject}\n"
+                            f"Outline:\n{outline}\n\nFirst page excerpt:\n{head_text}"
+                        ),
+                    }
+                ],
+                model=self.config.llm.effective_index_model,
+                max_tokens=200,
+            )
+        except Exception:
+            return self._fallback_doc_description(metadata, pages)
+
+    # ------------------------------------------------------------------
+    # Heuristic / Offline PageIndex Tree Construction
+    # ------------------------------------------------------------------
+
+    def _build_heuristic(
+        self,
+        pages: List[PageContent],
+        toc: List[List[Any]],
+        metadata: CircularMetadata,
+    ) -> List[PageNode]:
+        page_count = len(pages)
+        if toc:
+            nodes = self._toc_to_nodes(toc, page_count)
+            nodes = self._split_large_nodes(nodes, pages)
+            self._fill_extractive_summaries(nodes, pages)
+            return nodes
+
+        # Detect major headings / annexures across pages
+        heading_markers: List[Tuple[int, str]] = []
+        annexure_re = re.compile(r"^(Annexure\s*[-–:]?\s*[A-Z0-9]+.*|Subject\s*[:\-].+)", re.IGNORECASE)
+        numbered_re = re.compile(r"^(\d+\.\s+[A-Z][A-Za-z0-9 ,/\-()]{4,80})$")
+
+        for p in pages:
+            for line in p.text.splitlines():
+                s = line.strip()
+                if not s or len(s) > 120:
+                    continue
+                if annexure_re.match(s) or numbered_re.match(s):
+                    heading_markers.append((p.page_number, s))
+                    break  # max 1 primary marker per page for clean top-level nodes
+
+        if len(heading_markers) >= 2:
+            nodes: List[PageNode] = []
+            # Ensure page 1 is covered if first marker is after page 1
+            if heading_markers[0][0] > 1:
+                nodes.append(
+                    PageNode(
+                        node_id="tmp",
+                        title=metadata.subject or "Circular Header & Overview",
+                        start_index=1,
+                        end_index=heading_markers[0][0] - 1,
+                    )
+                )
+            for idx, (pg, title) in enumerate(heading_markers):
+                next_pg = heading_markers[idx + 1][0] - 1 if idx + 1 < len(heading_markers) else page_count
+                end_pg = max(pg, next_pg)
+                nodes.append(PageNode(node_id="tmp", title=title, start_index=pg, end_index=end_pg))
+            nodes = self._split_large_nodes(nodes, pages)
+            self._fill_extractive_summaries(nodes, pages)
+            return nodes
+
+        # Fallback: page-window grouping (respecting max_pages_per_node)
+        step = max(1, self.config.indexing.max_pages_per_node)
+        nodes = []
+        for start in range(1, page_count + 1, step):
+            end = min(page_count, start + step - 1)
+            title = metadata.subject if start == 1 else f"{metadata.subject} (Pages {start}-{end})"
+            nodes.append(PageNode(node_id="tmp", title=title, start_index=start, end_index=end))
+        self._fill_extractive_summaries(nodes, pages)
+        return nodes
+
+    # ------------------------------------------------------------------
+    # Tree Utilities (TOC conversion, splitting, normalization)
+    # ------------------------------------------------------------------
+
+    def _toc_to_nodes(self, toc: List[List[Any]], page_count: int) -> List[PageNode]:
+        """Convert PyMuPDF flat TOC [[level, title, page], ...] into nested PageNodes."""
+        if not toc:
+            return []
+
+        flat_entries = []
+        for level, title, page in toc:
+            pg = max(1, min(page_count, int(page)))
+            flat_entries.append((int(level), str(title).strip() or f"Page {pg}", pg))
+
+        # Compute end_index for each entry based on next entry at same or higher level
+        enriched = []
+        for i, (lvl, title, start_pg) in enumerate(flat_entries):
+            end_pg = page_count
+            for j in range(i + 1, len(flat_entries)):
+                next_lvl, _, next_pg = flat_entries[j]
+                if next_lvl <= lvl:
+                    end_pg = max(start_pg, next_pg - 1) if next_pg > start_pg else start_pg
+                    break
+            enriched.append((lvl, title, start_pg, end_pg))
+
+        root_nodes: List[PageNode] = []
+        stack: List[Tuple[int, PageNode]] = []
+        for lvl, title, start_pg, end_pg in enriched:
+            node = PageNode(node_id="tmp", title=title, start_index=start_pg, end_index=end_pg)
+            while stack and stack[-1][0] >= lvl:
+                stack.pop()
+            if stack:
+                stack[-1][1].nodes.append(node)
+            else:
+                root_nodes.append(node)
+            stack.append((lvl, node))
+
+        return root_nodes
+
+    def _split_large_nodes(self, nodes: List[PageNode], pages: List[PageContent]) -> List[PageNode]:
+        max_p = self.config.indexing.max_pages_per_node
+        result: List[PageNode] = []
+        for node in nodes:
+            if node.nodes:
+                node.nodes = self._split_large_nodes(node.nodes, pages)
+                result.append(node)
+            elif (node.end_index - node.start_index + 1) > max_p:
+                # Split leaf node into child page-range subnodes
+                for s in range(node.start_index, node.end_index + 1, max_p):
+                    e = min(node.end_index, s + max_p - 1)
+                    node.nodes.append(
+                        PageNode(
+                            node_id="tmp",
+                            title=f"{node.title} (pp. {s}-{e})",
+                            start_index=s,
+                            end_index=e,
+                        )
+                    )
+                result.append(node)
+            else:
+                result.append(node)
+        return result
+
+    def _fill_extractive_summaries(self, nodes: List[PageNode], pages: List[PageContent]) -> None:
+        for node in nodes:
+            if not node.summary:
+                text = " ".join(
+                    p.text for p in pages if node.start_index <= p.page_number <= node.end_index
+                )
+                clean = re.sub(r"\s+", " ", text).strip()
+                node.summary = clean[:280] + ("..." if len(clean) > 280 else "")
+            if node.nodes:
+                self._fill_extractive_summaries(node.nodes, pages)
+
+    def _parse_raw_nodes(self, raw_nodes: List[Dict[str, Any]], page_count: int) -> List[PageNode]:
+        parsed: List[PageNode] = []
+        for item in raw_nodes:
+            if not isinstance(item, dict):
+                continue
+            try:
+                start_i = max(1, min(page_count, int(item.get("start_index", 1))))
+                end_i = max(start_i, min(page_count, int(item.get("end_index", start_i))))
+                children = self._parse_raw_nodes(item.get("nodes", []) or [], page_count)
+                parsed.append(
+                    PageNode(
+                        node_id="tmp",
+                        title=str(item.get("title", f"Pages {start_i}-{end_i}")).strip(),
+                        start_index=start_i,
+                        end_index=end_i,
+                        summary=str(item.get("summary", "")).strip(),
+                        nodes=children,
+                    )
+                )
+            except (TypeError, ValueError):
+                continue
+        return parsed
+
+    def _normalize_and_assign_ids(self, nodes: List[PageNode], page_count: int) -> List[PageNode]:
+        def _assign(items: List[PageNode], prefix: str = "") -> None:
+            for idx, node in enumerate(items, start=1):
+                node.start_index = max(1, min(page_count, node.start_index))
+                node.end_index = max(node.start_index, min(page_count, node.end_index))
+                node.node_id = f"{prefix}.{idx}" if prefix else f"{idx:04d}"
+                if node.nodes:
+                    _assign(node.nodes, node.node_id)
+
+        _assign(nodes)
+        return nodes
+
+    def _fallback_doc_description(self, metadata: CircularMetadata, pages: List[PageContent]) -> str:
+        head = re.sub(r"\s+", " ", pages[0].text).strip()[:300] if pages else ""
+        prefix = f"{metadata.circular_number} ({metadata.date}): " if metadata.circular_number else ""
+        return f"{prefix}{metadata.subject}. {head}".strip()

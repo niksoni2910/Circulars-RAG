@@ -1,0 +1,116 @@
+"""
+End-to-End Vectorless PageIndex RAG Pipeline for NPCI Circulars.
+
+Architecture (Vectorless — no embeddings, no chunking, no vector DB):
+    1. Indexing:  PDF -> PyMuPDF Page Extraction -> PageIndex Hierarchical Tree + Summaries -> JSON + Catalog
+    2. Retrieval: Query -> Stage 1 (LLM reasons over Catalog) -> Stage 2 (LLM traverses PageIndex Trees) -> Pages
+    3. Answer:    Query + Exact Retrieved Pages -> Grounded Answer with Circular & Page Citations
+"""
+
+import time
+import logging
+from pathlib import Path
+from typing import Optional, Dict, Any
+
+from pageindex_rag.config import PipelineConfig
+from pageindex_rag.llm_client import LLMClient
+from pageindex_rag.models import DocumentTree, RetrievalResult, QueryResult
+from pageindex_rag.tree_indexer import PageIndexTreeBuilder
+from pageindex_rag.catalog import PageIndexCatalog
+from pageindex_rag.retriever import VectorlessRetriever
+from pageindex_rag.answerer import GroundedAnswerer
+from pageindex_rag.pdf_extractor import make_doc_id
+
+logger = logging.getLogger(__name__)
+
+
+class CircularsRAGPipeline:
+    """End-to-end PageIndex vectorless RAG pipeline for circulars."""
+
+    def __init__(
+        self,
+        config: Optional[PipelineConfig] = None,
+        env_path: Optional[Path] = None,
+    ):
+        self.config = config or PipelineConfig.from_env(env_path=env_path)
+        self.llm = LLMClient(self.config.llm)
+        self.catalog = PageIndexCatalog(self.config.output_dir)
+        self.indexer = PageIndexTreeBuilder(self.config, self.llm)
+        self.retriever = VectorlessRetriever(self.config, self.llm, self.catalog)
+        self.answerer = GroundedAnswerer(self.config, self.llm)
+
+    def index_pdf(
+        self,
+        pdf_path: str | Path,
+        force: bool = False,
+        use_llm: Optional[bool] = None,
+    ) -> DocumentTree:
+        """
+        Index a single circular PDF into a PageIndex hierarchical tree.
+
+        Args:
+            pdf_path: Path to the circular PDF.
+            force: Re-index even if the tree JSON already exists.
+            use_llm: Override LLM tree building (defaults to True if LLM is configured).
+        """
+        path = Path(pdf_path)
+        if not path.exists():
+            raise FileNotFoundError(f"PDF not found: {path}")
+
+        doc_id = make_doc_id(path)
+        if not force and self.catalog.has_document(doc_id):
+            logger.info("Already indexed (skipping): %s", path.name)
+            return self.catalog.load_document_tree(doc_id)
+
+        tree = self.indexer.build_from_pdf(path, use_llm=use_llm)
+        self.catalog.save_document_tree(tree)
+        return tree
+
+    def retrieve(self, query: str) -> RetrievalResult:
+        """Run two-stage vectorless PageIndex reasoning retrieval."""
+        if not self.config.llm.is_configured:
+            raise RuntimeError(
+                "LLM is not configured. Copy .env.example to .env and set LLM_API_KEY / LLM_BASE_URL."
+            )
+        return self.retriever.retrieve(query)
+
+    def query(self, question: str) -> QueryResult:
+        """Retrieve relevant circular pages via PageIndex reasoning and synthesize a cited answer."""
+        start = time.time()
+        retrieval = self.retrieve(question)
+        answer_text, citations = self.answerer.answer(question, retrieval)
+        elapsed = round(time.time() - start, 2)
+
+        return QueryResult(
+            query=question,
+            answer=answer_text,
+            citations=citations,
+            retrieval=retrieval,
+            model_used=self.config.llm.effective_query_model,
+            elapsed_seconds=elapsed,
+        )
+
+    def get_stats(self) -> Dict[str, Any]:
+        """Return summary statistics of the indexed circulars catalog."""
+        entries = self.catalog.load_catalog()
+        return {
+            "total_indexed": len(entries),
+            "llm_indexed": sum(1 for e in entries if e.indexing_mode == "llm"),
+            "heuristic_indexed": sum(1 for e in entries if e.indexing_mode == "heuristic"),
+            "total_pages": sum(e.page_count for e in entries),
+            "catalog_path": str(self.catalog.catalog_path),
+        }
+
+
+def create_pipeline(
+    env_path: Optional[str | Path] = None,
+    input_dir: Optional[str | Path] = None,
+    output_dir: Optional[str | Path] = None,
+) -> CircularsRAGPipeline:
+    """Factory helper matching general_rag_pipeline's create_pipeline() convention."""
+    cfg = PipelineConfig.from_env(env_path=Path(env_path) if env_path else None)
+    if input_dir:
+        cfg.input_dir = Path(input_dir)
+    if output_dir:
+        cfg.output_dir = Path(output_dir)
+    return CircularsRAGPipeline(config=cfg)
