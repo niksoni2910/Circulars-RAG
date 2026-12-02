@@ -83,7 +83,7 @@ class DocumentTree(BaseModel):
 
 
 class CatalogEntry(BaseModel):
-    """Compact entry stored in catalog.json for Stage-1 multi-document routing."""
+    """Document metadata stored on a corpus-tree leaf for routing."""
 
     doc_id: str
     filename: str

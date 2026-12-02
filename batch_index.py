@@ -3,7 +3,7 @@
 Batch Indexing Script for Circulars PageIndex RAG.
 
 Indexes all circular PDFs in a folder into vectorless PageIndex hierarchical trees
-and updates outputs/pageindex/catalog.json.
+and updates outputs/pageindex/corpus_tree.json.
 
 If <input-dir>/manifest.csv exists and --input-dir is not given, the catalog is
 synced with it: new and revised circulars are indexed and withdrawn ones removed.
@@ -71,8 +71,8 @@ def run_sync(pipeline: CircularsRAGPipeline, manifest: Path, args) -> int:
         print("Dry run: nothing was changed.")
         return 0
 
-    if (plan.tasks or plan.withdrawn) and catalog.catalog_path.exists():
-        shutil.copy2(catalog.catalog_path, catalog.catalog_path.with_suffix(".json.bak"))
+    if (plan.tasks or plan.withdrawn) and catalog.corpus_tree_path.exists():
+        shutil.copy2(catalog.corpus_tree_path, catalog.corpus_tree_path.with_suffix(".json.bak"))
     catalog.remove_documents(e.doc_id for e in plan.withdrawn)
 
     lock = threading.Lock()
@@ -210,7 +210,7 @@ def main() -> None:
     print("\n" + "=" * 72)
     print(f"Finished in {elapsed:.2f}s | Indexed: {succeeded} | Skipped: {skipped} | Failed: {failed}")
     print(f"Catalog total: {stats['total_indexed']} circulars ({stats['total_pages']} pages)")
-    print(f"Catalog file : {stats['catalog_path']}")
+    print(f"Corpus tree  : {stats['corpus_tree_path']}")
     print("=" * 72)
 
 

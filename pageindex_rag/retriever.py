@@ -58,7 +58,7 @@ class VectorlessRetriever:
         entries = self.catalog.load_catalog()
         if not entries:
             raise ValueError(
-                f"No indexed circulars found in {self.catalog.catalog_path}. "
+                f"No indexed circulars found in {self.catalog.corpus_tree_path}. "
                 "Run batch_index.py or pipeline.index_pdf() first."
             )
 
@@ -145,6 +145,20 @@ class VectorlessRetriever:
     ) -> tuple[List[Dict[str, Any]], str]:
         """Select relevant circulars from the catalog using LLM reasoning (batched if large)."""
         valid_ids = {e.doc_id for e in entries}
+
+        # Quickly route across the corpus tree on CPU, then ask the local model
+        # to reason over the likely leaves. Fall back to the full catalog when
+        # lexical routing found no useful signal, preserving recall.
+        shortlisted, confidence = self.catalog.shortlist(query, limit=batch_size)
+        if confidence >= 0.25 and shortlisted and len(shortlisted) < len(entries):
+            shortlist_ids = {e.doc_id for e in shortlisted}
+            selected, thinking = self._select_docs_batch(query, shortlisted, shortlist_ids)
+            trace = "Corpus tree CPU shortlist ({}/{} documents, confidence {:.2f}).".format(
+                len(shortlisted), len(entries), confidence
+            )
+            if thinking:
+                trace += " " + thinking
+            return selected, trace
 
         if len(entries) <= batch_size:
             selected, thinking = self._select_docs_batch(query, entries, valid_ids)

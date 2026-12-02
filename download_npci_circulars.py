@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Download NPCI UPI circulars, and on later runs only what is new or revised.
+"""Download NPCI UPI and RuPay circulars, and later only new or revised files.
 
 circulars/manifest.csv records every downloaded circular, one row per site ID.
 Its "status" column is current, consolidated or withdrawn. The site's main list
@@ -35,18 +35,17 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, unquote, urlencode, urlsplit
 
-from playwright.sync_api import Error as PlaywrightError
-from playwright.sync_api import sync_playwright
+PlaywrightError = None
+sync_playwright = None
 
 BASE_URL = "https://www.npci.org.in"
-PAGE_URL = f"{BASE_URL}/circulars/upi"
-
 ROOT = Path(__file__).resolve().parent
 CIRCULARS_DIR = ROOT / "circulars"
 TEST_DIR = ROOT / "test_files"
 TEST_FILE_COUNT = 5
 UPDATES_DIR = ROOT / "updates"
-FIELDS = ["id", "status", "year", "year_label", "title", "file", "url", "downloaded_at"]
+PRODUCTS = ("upi", "rupay")
+FIELDS = ["id", "product", "status", "year", "year_label", "title", "file", "url", "downloaded_at"]
 
 PAGE_SIZE = 10          # same page size the website uses
 DELAY_MS = 1500         # pause between requests, to go easy on the server
@@ -97,9 +96,9 @@ def fetch_json(page, path, **params):
     return json.loads(fetch(page, f"{path}?{urlencode(params)}"))
 
 
-def get_tabs(page):
+def get_tabs(page, product):
     """Read the tabs and their years (recent and archived) from the site."""
-    config = fetch_json(page, "/api/circulars-and-notifications-page/upi", locale="en")
+    config = fetch_json(page, f"/api/circulars-and-notifications-page/{product}", locale="en")
     tabs = []
     for tab in config["data"][0]["tabDetails"]:
         key = tab.get("tabKey")  # None for the main "Circulars" tab
@@ -108,12 +107,12 @@ def get_tabs(page):
             for field in ("years", "yearsForArchive")
             for item in tab.get(field) or []
         }
-        folder = key.removeprefix("upi-") if key else "current"
+        folder = key.removeprefix(f"{product}-") if key else "current"
         tabs.append((folder, key, sorted(years, reverse=True)))
     return tabs
 
 
-def list_circulars(page, tab_key, year):
+def list_circulars(page, tab_key, year, product):
     """Return every circular for one tab and year, following pagination."""
     records = []
     page_num = 1
@@ -121,7 +120,7 @@ def list_circulars(page, tab_key, year):
         params = dict(pageNum=page_num, year=year, sort="desc", size=PAGE_SIZE)
         if tab_key:
             params.update(tab=tab_key, isDefaultTab="false")
-        body = fetch_json(page, "/api/circulars/upi", locale="en", **params)
+        body = fetch_json(page, f"/api/circulars/{product}", locale="en", **params)
 
         if body.get("status") == 404:  # the API's answer for "no data"
             break
@@ -177,6 +176,7 @@ def load_manifest():
     # Where an ID has several rows, the most specific status wins.
     for row in sorted(old_rows, key=lambda r: rank.get(r.get("status") or r.get("category"), 0)):
         row["status"] = row.get("status") or row.get("category")
+        row["product"] = row.get("product") or "upi"  # older manifests were UPI-only
         manifest[str(row["id"])] = {field: row.get(field) or "" for field in FIELDS}
     return manifest
 
@@ -191,15 +191,15 @@ def save_manifest(manifest):
     partial.replace(manifest_path())
 
 
-def scan_site(page, failures):
+def scan_site(page, product, failures):
     """Return {id: {tab: (year, record)}} and whether every list was read."""
     found = {}
     list_failures = 0  # in a row
     complete = True
-    for folder, tab_key, years in get_tabs(page):
+    for folder, tab_key, years in get_tabs(page, product):
         for year in years:
             try:
-                records = list_circulars(page, tab_key, year)
+                records = list_circulars(page, tab_key, year, product)
             except AccessDenied:
                 raise
             except Exception as exc:
@@ -214,7 +214,7 @@ def scan_site(page, failures):
             list_failures = 0
             print(f"[{folder}] {year}: {len(records)} circulars")
             for record in records:
-                found.setdefault(str(record["id"]), {})[folder] = (year, record)
+                found.setdefault(str(record["id"]), {})[folder] = (product, year, record)
     return found, complete
 
 
@@ -230,7 +230,7 @@ def sync(page, manifest, found, complete, check_only, failures, updates):
     for record_id, tabs in found.items():
         status = next(t for t in ("withdrawn", "consolidated", "current", *tabs)
                       if t in tabs)
-        year, record = tabs[status]
+        product, year, record = tabs[status]
         old = manifest.get(record_id)
         # With a list missing, a record may only look like it lost its status.
         if old and not complete and status == "current":
@@ -249,7 +249,7 @@ def sync(page, manifest, found, complete, check_only, failures, updates):
                 if old["status"] != status:
                     print(f"  STATUS {old['status']} -> {status}: {title}")
             else:
-                path = CIRCULARS_DIR / status / make_filename(record, media_path)
+                path = CIRCULARS_DIR / product / status / make_filename(record, media_path)
                 if revised:  # new name, so the earlier version is kept
                     tag = hashlib.sha256(url.encode()).hexdigest()[:8]
                     path = path.with_name(f"{path.stem}_rev{tag}{path.suffix}")
@@ -270,7 +270,7 @@ def sync(page, manifest, found, complete, check_only, failures, updates):
 
             if not check_only:
                 manifest[record_id] = dict(zip(FIELDS, [
-                    record_id, status, year, record.get("yearLabel"), title,
+                    record_id, product, status, year, record.get("yearLabel"), title,
                     str(path.relative_to(ROOT)), url, downloaded_at]))
                 save_manifest(manifest)  # saved as we go, so a crash loses nothing
         except AccessDenied:
@@ -295,16 +295,22 @@ def fill_test_files(manifest):
             needed -= 1
 
 
-def run(page, check_only=False):
-    response = page.goto(PAGE_URL, wait_until="domcontentloaded", timeout=90000)
-    if response.status in (403, 429):
-        raise AccessDenied(f"HTTP {response.status} for {PAGE_URL}")
-    page.wait_for_timeout(8000)  # let the site finish loading
-
+def run(page, check_only=False, products=PRODUCTS):
     manifest = load_manifest()
     print(f"Circulars already recorded: {len(manifest)}")
     failures = []
-    found, complete = scan_site(page, failures)
+    found = {}
+    complete = True
+    for product in products:
+        page_url = f"{BASE_URL}/circulars/{product}"
+        response = page.goto(page_url, wait_until="domcontentloaded", timeout=90000)
+        if response and response.status in (403, 429):
+            raise AccessDenied(f"HTTP {response.status} for {page_url}")
+        page.wait_for_timeout(8000)  # let the site finish loading
+        category_found, category_complete = scan_site(page, product, failures)
+        for record_id, tabs in category_found.items():
+            found.setdefault(record_id, {}).update(tabs)
+        complete = complete and category_complete
     updates = UPDATES_DIR / datetime.now().strftime("%Y-%m-%d_%H%M%S_%f")
     downloaded = sync(page, manifest, found, complete, check_only, failures, updates)
 
@@ -327,14 +333,23 @@ def run(page, check_only=False):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Download new NPCI UPI circulars.")
+    global PlaywrightError, sync_playwright
+    parser = argparse.ArgumentParser(description="Download new NPCI UPI and RuPay circulars.")
     parser.add_argument("--check", action="store_true",
                         help="only report what is new; download and change nothing")
+    parser.add_argument("--product", choices=PRODUCTS, action="append", dest="products",
+                        help="product to sync; repeat as needed (default: UPI and RuPay)")
     args = parser.parse_args()
+    try:
+        from playwright.sync_api import Error, sync_playwright as playwright_factory
+    except ImportError:
+        print('Playwright is required. Install it with: pip install -e ".[download]"')
+        return 2
+    PlaywrightError, sync_playwright = Error, playwright_factory
     with sync_playwright() as p:
         browser = p.chromium.launch(channel="chrome", headless=False)
         try:
-            return run(browser.new_page(), args.check)
+            return run(browser.new_page(), args.check, tuple(args.products or PRODUCTS))
         except AccessDenied as exc:
             print(f"The site denied access, so the script stopped: {exc}")
             print("Files downloaded before this are saved and recorded.")

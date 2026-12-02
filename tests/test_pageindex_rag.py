@@ -113,7 +113,7 @@ def test_heuristic_indexing_and_catalog(tmp_path: Path):
     stats = rag.get_stats()
     assert stats["total_indexed"] == len(pdfs)
     assert stats["heuristic_indexed"] == len(pdfs)
-    assert (tmp_path / "pageindex" / "catalog.json").exists()
+    assert (tmp_path / "pageindex" / "corpus_tree.json").exists()
 
 
 def test_end_to_end_llm_tree_and_two_stage_retrieval(tmp_path: Path):

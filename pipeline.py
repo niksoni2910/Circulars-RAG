@@ -98,7 +98,7 @@ class CircularsRAGPipeline:
             "llm_indexed": sum(1 for e in entries if e.indexing_mode == "llm"),
             "heuristic_indexed": sum(1 for e in entries if e.indexing_mode == "heuristic"),
             "total_pages": sum(e.page_count for e in entries),
-            "catalog_path": str(self.catalog.catalog_path),
+            "corpus_tree_path": str(self.catalog.corpus_tree_path),
         }
 
 

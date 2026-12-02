@@ -122,10 +122,10 @@ def plan_sync(
     """Work out what has to change. Reads only."""
     with open(manifest_path, newline="", encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
-    if catalog.catalog_path.exists() and catalog.catalog_path.stat().st_size > 2:
+    if catalog.corpus_tree_path.exists() and catalog.corpus_tree_path.stat().st_size > 2:
         if not catalog.load_catalog():
             # Saving over an unreadable catalog would wipe it.
-            raise RuntimeError(f"Cannot read {catalog.catalog_path}; fix or restore it first.")
+            raise RuntimeError(f"Cannot read {catalog.corpus_tree_path}; fix or restore it first.")
 
     base = manifest_path.parent.parent  # manifest paths are relative to this
     # The older manifest has "category" and one row per tab; the most specific wins.

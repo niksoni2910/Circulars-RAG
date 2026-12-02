@@ -8,12 +8,12 @@ Unlike traditional chunk-and-embed RAG (`general_rag_pipeline`), this system use
 
 ```
 Indexing (batch_index.py):
-  PDF -> PyMuPDF Page Extraction -> Circular Metadata + PageIndex Tree (JSON) -> outputs/pageindex/catalog.json
+  PDF -> PyMuPDF Page Extraction -> Circular Metadata + PageIndex Tree (JSON) -> outputs/pageindex/corpus_tree.json
 
 Querying (query.py / pipeline.py):
   Question
     │
-    ▼  Stage 1: Document-Level Reasoning (over catalog.json)
+    ▼  Stage 1: CPU shortlist from corpus tree, then local LLM document selection
   Selects relevant Circular(s) + Addendums
     │
     ▼  Stage 2: PageIndex Tree Search (over each circular's tree skeleton)
@@ -58,8 +58,11 @@ setting the corresponding `LLM_BASE_URL`, `LLM_MODEL_NAME`, and `LLM_API_KEY`.
 
 ### 3. Download and Index Circulars
 
+Install the optional downloader dependency once with `pip install -e ".[download]"`.
+
 ```bash
-python download_npci_circulars.py   # fetch new and revised circulars
+python download_npci_circulars.py   # fetch new and revised UPI + RuPay circulars
+python download_npci_circulars.py --check --product rupay  # preview RuPay only
 python batch_index.py --dry-run     # preview the index changes
 python batch_index.py --workers 4   # apply them
 ```
@@ -67,6 +70,9 @@ python batch_index.py --workers 4   # apply them
 With no `--input-dir`, `batch_index.py` syncs the catalog with `circulars/manifest.csv`:
 new and revised circulars are indexed, and withdrawn ones are removed from the
 catalog (`--include-withdrawn` keeps them). Other modes:
+
+The downloader stores PDFs under `circulars/<product>/<status>/` and records the
+product in `manifest.csv`; older UPI-only manifest rows are treated as UPI.
 
 ```bash
 # Index the 5 sample circulars first

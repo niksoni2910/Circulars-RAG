@@ -1,7 +1,7 @@
 [project]
 name = "circulars-pageindex-rag"
 version = "0.1.0"
-description = "Vectorless, reasoning-based PageIndex RAG system for NPCI UPI Circulars"
+description = "Vectorless, reasoning-based PageIndex RAG system for NPCI UPI and RuPay circulars"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
@@ -14,6 +14,9 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0.0",
+]
+download = [
+    "playwright>=1.50.0",
 ]
 
 [tool.pytest.ini_options]
