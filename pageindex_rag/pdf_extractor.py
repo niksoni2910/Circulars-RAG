@@ -63,10 +63,39 @@ def make_doc_id(pdf_path: Path) -> str:
     return f"{stem}_{short_hash}"
 
 
-def extract_pdf_pages(pdf_path: Path, ocr_dpi: int = 150) -> Tuple[List[PageContent], List[List[Any]]]:
+_MONTHS = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*"
+
+
+def clean_ocr_text(text: str) -> str:
+    """Repair OCR misreadings that are common in NPCI circulars and safe to undo.
+
+    - Tesseract's English data has no rupee sign; it often reads "₹" as "%".
+      A "%" directly before a digit is never a percentage, so it becomes "₹".
+      ("₹" read as "2" or "Z" cannot be told apart from text and is left alone.)
+    - Superscript ordinals before a month come out as stray marks:
+      07" August, 2™September, 1%t October, 5!" June. They become 07 August,
+      2 September, 1 October, 5 June.
+    """
+    text = re.sub(
+        r"\b(\d{1,2})(?:st|nd|rd|th|[^\w\s]{1,3}[a-z]{0,2}|[a-z]{1,2}[^\w\s]{1,3})\s*(?=" + _MONTHS + r"\b)",
+        r"\1 ",
+        text,
+    )
+    text = re.sub(r"%(?=\d)", "₹", text)
+    return text
+
+
+def extract_pdf_pages(pdf_path: Path, ocr_dpi: int = 300) -> Tuple[List[PageContent], List[List[Any]]]:
     """
     Extract 1-based physical pages and embedded PDF bookmarks (TOC) from a PDF.
     Automatically falls back to PyMuPDF + Tesseract OCR on scanned/image-only pages.
+
+    OCR settings were chosen by comparing them on scanned NPCI circulars:
+    - full=False (OCR the page images only) keeps the header line with the
+      circular number and date, which full-page OCR often drops.
+    - Text is read in Tesseract's own line order; sort=True reorders words by
+      position and scrambles many scanned pages.
+    - 300 dpi reads amounts and the rupee sign far more reliably than 150 dpi.
 
     Returns:
         (pages, toc) where toc is PyMuPDF's list of [level, title, page_number].
@@ -80,18 +109,8 @@ def extract_pdf_pages(pdf_path: Path, ocr_dpi: int = 150) -> Tuple[List[PageCont
             if len(raw_text) < 30:
                 try:
                     with _OCR_LOCK:
-                        tp = page.get_textpage_ocr(language="eng", dpi=ocr_dpi, full=True)
-                        ocr_text = (page.get_text("text", textpage=tp, sort=True) or "").strip()
-                        table_cues = re.search(
-                            r"\b(?:particulars|cumulative|per transaction)\b",
-                            ocr_text,
-                            re.IGNORECASE,
-                        )
-                        if table_cues and ocr_dpi < 300:
-                            high_res_tp = page.get_textpage_ocr(language="eng", dpi=300, full=True)
-                            high_res_text = (page.get_text("text", textpage=high_res_tp, sort=True) or "").strip()
-                            if high_res_text:
-                                ocr_text = high_res_text
+                        tp = page.get_textpage_ocr(language="eng", dpi=ocr_dpi, full=False)
+                        ocr_text = clean_ocr_text((page.get_text("text", textpage=tp) or "").strip())
                     if len(ocr_text) > len(raw_text):
                         raw_text = ocr_text
                         ocr_pages_count += 1

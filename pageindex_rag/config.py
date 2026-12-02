@@ -23,6 +23,9 @@ class LLMConfig:
     temperature: float = 0.0
     max_tokens: int = 4096
     timeout: int = 120
+    # Context window of the served model (prompt + reply). Ollama defaults to 4096;
+    # prompts are sized to fit it.
+    context_tokens: int = 4096
 
     @property
     def effective_index_model(self) -> str:
@@ -86,6 +89,7 @@ class PipelineConfig:
             temperature=float(os.getenv("LLM_TEMPERATURE", "0.0")),
             max_tokens=int(os.getenv("LLM_MAX_TOKENS", "4096")),
             timeout=int(os.getenv("LLM_TIMEOUT", "120")),
+            context_tokens=int(os.getenv("LLM_CONTEXT_TOKENS", "4096")),
         )
 
         indexing = PageIndexConfig(

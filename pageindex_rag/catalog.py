@@ -275,36 +275,43 @@ class PageIndexCatalog:
         if drop:
             self.save_catalog([e for e in self.load_catalog() if e.doc_id not in drop])
 
-    def format_for_llm(self, entries: Optional[List[CatalogEntry]] = None) -> str:
+    def format_for_llm(self, entries: Optional[List[CatalogEntry]] = None, numbered: bool = False) -> str:
+        """List circulars for an LLM prompt.
+
+        numbered=True labels them [1], [2], ... and leaves out the doc_id line,
+        so the model answers with short numbers instead of copying long ids.
+        """
         items = entries if entries is not None else self.load_catalog()
+        blocks = self.format_blocks(items, with_doc_id=not numbered)
+        if numbered:
+            return "\n".join(f"[{n}] {block}" for n, block in enumerate(blocks, start=1))
+        return "\n".join(f"- {block}" for block in blocks)
+
+    def format_blocks(self, entries: List[CatalogEntry], with_doc_id: bool = True) -> List[str]:
+        """One prompt block per entry, without the leading list marker."""
         entries_by_id = {entry.doc_id: entry for entry in self.load_catalog()}
-        lines = []
-        for e in items:
+        blocks = []
+        for e in entries:
             refs = f" | Refs: {', '.join(e.references)}" if e.references else ""
-            topics = f"  topics: {', '.join(e.topics)}\n" if e.topics else ""
+            lines = [f"doc_id: {e.doc_id}"] if with_doc_id else []
+            lines.append(f"product: {e.product.upper()}")
+            lines.append(f"circular: {e.circular_number or 'N/A'} | date: {e.date or 'N/A'} | pages: {e.page_count}{refs}")
+            if e.topics:
+                lines.append(f"topics: {', '.join(e.topics)}")
             related_entries = [
-                entries_by_id[doc_id]
-                for doc_id in e.related_doc_ids
-                if doc_id in entries_by_id
+                entries_by_id[doc_id] for doc_id in e.related_doc_ids if doc_id in entries_by_id
             ]
-            related = ""
             if related_entries:
                 labels = [
-                    f"{entry.circular_number or entry.filename} - {entry.subject or entry.filename}"
-                    for entry in related_entries
+                    f"{entry.circular_number or entry.filename} - {_clip(entry.subject or entry.filename, 90)}"
+                    for entry in related_entries[:3]
                 ]
-                related = f"  related circulars: {'; '.join(labels)}\n"
-            desc = self._entry_summary(e)
-            lines.append(
-                f"- doc_id: {e.doc_id}\n"
-                f"  product: {e.product.upper()}\n"
-                f"  circular: {e.circular_number or 'N/A'} | date: {e.date or 'N/A'} | pages: {e.page_count}{refs}\n"
-                f"{topics}"
-                f"{related}"
-                f"  subject: {e.subject}\n"
-                f"  summary: {desc}"
-            )
-        return "\n".join(lines)
+                more = f" (+{len(related_entries) - 3} more)" if len(related_entries) > 3 else ""
+                lines.append(f"related circulars: {'; '.join(labels)}{more}")
+            lines.append(f"subject: {e.subject}")
+            lines.append(f"summary: {self._entry_summary(e)}")
+            blocks.append("\n  ".join(lines))
+        return blocks
 
     @classmethod
     def _enrich_entries(cls, entries: List[CatalogEntry]) -> List[CatalogEntry]:
@@ -386,3 +393,10 @@ class PageIndexCatalog:
             return text
         clipped = text[:320]
         return clipped.rsplit(" ", 1)[0].rstrip(" ,;:-") + "…"
+
+
+def _clip(text: str, limit: int) -> str:
+    text = re.sub(r"\s+", " ", text or "").strip()
+    if len(text) <= limit:
+        return text
+    return text[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-") + "…"

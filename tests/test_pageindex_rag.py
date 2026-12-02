@@ -1,6 +1,7 @@
 """Unit and integration tests for Circulars PageIndex RAG."""
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -19,6 +20,17 @@ from pipeline import CircularsRAGPipeline
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 TEST_FILES_DIR = PROJECT_ROOT / "test_files"
 
+# Sample circular used by the PDF and end-to-end tests. OC 242 has a clean text
+# layer; some other samples in test_files/ extract as scrambled text.
+SAMPLE_OC = "242"
+SAMPLE_CIRCULAR_NUMBER = "NPCI/UPI/OC No. 242/2026-27"
+
+
+def _sample_pdf() -> Path:
+    matches = sorted(TEST_FILES_DIR.glob(f"*OC {SAMPLE_OC} *.pdf"))
+    assert matches, f"Expected the OC {SAMPLE_OC} sample PDF in test_files/"
+    return matches[0]
+
 
 class MockLLMClient:
     """Deterministic mock LLM client for testing PageIndex indexing & 2-stage retrieval."""
@@ -32,45 +44,60 @@ class MockLLMClient:
         self.calls.append("chat")
         if "Retrieved Circular Pages" in user_msg:
             return (
-                "For P2PM merchants, the maximum UPI inward credit limit is Rs. 50,000 per month "
-                "[NPCI/UPI/OC No. 192/2023-24, p. 1]."
+                "The UPI Vyapaar Saksham Scheme targets small merchants in Tier 3 to Tier 6 centres "
+                f"[{SAMPLE_CIRCULAR_NUMBER}, p. 1]."
             )
         return "Summary of circular section."
 
     def chat_json(self, messages: List[Dict[str, str]], **kwargs: Any) -> Any:
         sys_msg = messages[0]["content"]
+        user_msg = messages[-1]["content"]
         self.calls.append("chat_json")
 
-        if "document structuring expert" in sys_msg:
+        if "continuing a PageIndex hierarchical tree" in sys_msg:
+            # Multi-pass indexing: one node per batch of pages.
+            first, last = map(int, re.search(r"Next pages \((\d+)-(\d+)\)", user_msg).groups())
             return {
-                "circular_number": "NPCI/UPI/OC No. 192/2023-24",
-                "date": "28th March 2024",
-                "subject": "Implementation of maximum UPI inward credit limits for P2PM merchants",
-                "doc_description": "Sets maximum monthly UPI inward credit limits for P2PM merchants.",
                 "structure": [
                     {
-                        "title": "Header & Background",
+                        "title": f"Scheme Details (pages {first}-{last})",
+                        "start_index": first,
+                        "end_index": last,
+                        "summary": "Scheme operating details.",
+                        "nodes": [],
+                    }
+                ]
+            }
+
+        if "document structuring expert" in sys_msg:
+            # Covers every page in this pass; long PDFs send only the first batch here.
+            pages_in_pass = int(re.search(r"Total Pages: (\d+)", user_msg).group(1))
+            return {
+                "circular_number": SAMPLE_CIRCULAR_NUMBER,
+                "date": "11th November 2026",
+                "subject": "UPI Vyapaar Saksham Scheme for Promoting UPI Acceptance among Small Merchants",
+                "doc_description": "Introduces a scheme to expand UPI acceptance among small merchants.",
+                "structure": [
+                    {
+                        "title": "Scheme Overview",
                         "start_index": 1,
-                        "end_index": 1,
-                        "summary": "Circular header, addressee, and background on P2PM merchant limits.",
+                        "end_index": pages_in_pass,
+                        "summary": "Scheme objectives, eligible merchants, and incentives.",
                         "nodes": [],
                     }
                 ],
             }
 
         if "vectorless document router" in sys_msg:
-            return {
-                "thinking": "OC 192 specifically covers P2PM merchant inward credit limits.",
-                "selected_docs": [
-                    {"doc_id": self.target_doc_id, "reason": "Directly addresses P2PM inward credit limits."}
-                ],
-            }
+            # The catalog holds only the sample circular, numbered [1].
+            assert "[1] " in user_msg
+            return {"ratings": {"1": 3}}
 
         if "PageIndex vectorless tree search" in sys_msg:
             return {
-                "thinking": "Node 0001 covers the P2PM limit rules.",
+                "thinking": "Node 0001 covers the scheme overview.",
                 "node_list": [
-                    {"node_id": "0001", "reason": "Contains the P2PM inward credit limit details."}
+                    {"node_id": "0001", "reason": "Describes which merchants the scheme targets."}
                 ],
             }
 
@@ -83,19 +110,16 @@ def test_extract_json_handles_markdown_fences():
 
 
 def test_pdf_and_circular_metadata_extraction():
-    pdfs = sorted(TEST_FILES_DIR.glob("*.pdf"))
-    assert len(pdfs) >= 1, "Expected sample PDFs in test_files/"
-
-    p2pm_pdf = next((p for p in pdfs if "192" in p.name), pdfs[0])
-    pages, toc = extract_pdf_pages(p2pm_pdf)
+    sample_pdf = _sample_pdf()
+    pages, toc = extract_pdf_pages(sample_pdf)
     assert len(pages) >= 1
     assert pages[0].page_number == 1
     assert pages[0].word_count > 20
 
-    meta = extract_circular_metadata(p2pm_pdf, pages)
+    meta = extract_circular_metadata(sample_pdf, pages)
     assert meta.doc_id
     assert meta.page_count == len(pages)
-    assert "192" in meta.circular_number or "192" in meta.filename
+    assert SAMPLE_OC in meta.circular_number
 
 
 def test_heuristic_indexing_and_catalog(tmp_path: Path):
@@ -290,8 +314,7 @@ def test_manifest_product_is_carried_to_index_task(tmp_path: Path):
 
 
 def test_end_to_end_llm_tree_and_two_stage_retrieval(tmp_path: Path):
-    pdfs = sorted(TEST_FILES_DIR.glob("*.pdf"))
-    p2pm_pdf = next((p for p in pdfs if "192" in p.name), pdfs[0])
+    sample_pdf = _sample_pdf()
 
     cfg = PipelineConfig(
         llm=LLMConfig(api_key="test-key", base_url="https://api.openai.com/v1", model_name="gpt-4o-mini"),
@@ -302,20 +325,28 @@ def test_end_to_end_llm_tree_and_two_stage_retrieval(tmp_path: Path):
 
     # Index heuristically first to get doc_id, then re-index with MockLLMClient
     from pageindex_rag.pdf_extractor import make_doc_id
-    doc_id = make_doc_id(p2pm_pdf)
+    doc_id = make_doc_id(sample_pdf)
     mock_llm = MockLLMClient(target_doc_id=doc_id)
     rag.llm = mock_llm
     rag.indexer.llm = mock_llm
     rag.retriever.llm = mock_llm
     rag.answerer.llm = mock_llm
 
-    tree = rag.index_pdf(p2pm_pdf, force=True, use_llm=True)
+    tree = rag.index_pdf(sample_pdf, force=True, use_llm=True)
     assert tree.indexing_mode == "llm"
-    assert tree.metadata.circular_number == "NPCI/UPI/OC No. 192/2023-24"
-    assert len(tree.structure) == 1
+    assert tree.metadata.circular_number == SAMPLE_CIRCULAR_NUMBER
+    # Multi-pass indexing covers every page with LLM nodes, in order, with no
+    # heuristic "Pages X-Y" fallback nodes.
+    assert tree.structure[0].title == "Scheme Overview"
+    assert not any(node.title.startswith("Pages ") for node in tree.structure)
+    expected_start = 1
+    for node in tree.structure:
+        assert node.start_index == expected_start
+        expected_start = node.end_index + 1
+    assert expected_start == tree.metadata.page_count + 1
 
-    result = rag.query("What is the UPI inward credit limit for P2PM merchants?")
-    assert "192" in result.answer
+    result = rag.query("Which merchants does the UPI Vyapaar Saksham Scheme target?")
+    assert SAMPLE_OC in result.answer
     assert len(result.citations) >= 1
     assert result.citations[0]["page_number"] == 1
     assert result.retrieval.selected_docs[0]["doc_id"] == doc_id
