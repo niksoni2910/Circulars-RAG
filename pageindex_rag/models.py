@@ -43,6 +43,7 @@ class CircularMetadata(BaseModel):
 
     doc_id: str = Field(..., description="Unique document identifier (filename stem slug)")
     filename: str = Field(..., description="Original PDF filename")
+    product: str = Field(default="", description="NPCI product: 'upi' or 'rupay'")
     circular_number: str = Field(default="", description="e.g. NPCI/UPI/OC No. 192/2023-24")
     date: str = Field(default="", description="Issue date extracted from circular")
     subject: str = Field(default="", description="Circular subject / title")
@@ -87,10 +88,13 @@ class CatalogEntry(BaseModel):
 
     doc_id: str
     filename: str
+    product: str = ""
     circular_number: str = ""
     date: str = ""
     subject: str = ""
     references: List[str] = Field(default_factory=list)
+    topics: List[str] = Field(default_factory=list)
+    related_doc_ids: List[str] = Field(default_factory=list)
     page_count: int = 0
     doc_description: str = ""
     tree_file: str = ""

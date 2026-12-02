@@ -21,6 +21,7 @@ import pymupdf
 from .catalog import PageIndexCatalog
 from .models import CatalogEntry, DocumentTree
 from .pdf_extractor import extract_pdf_pages, make_doc_id
+from .topics import normalize_product
 
 MANIFEST_NAME = "manifest.csv"
 REVISION_SUFFIX = re.compile(r"(_rev[0-9a-f]{8})?\.pdf$", re.IGNORECASE)
@@ -34,6 +35,7 @@ class Task:
     pdf: Path
     doc_id: str
     action: str  # "build", "restore" (tree exists) or "reuse" (same text)
+    product: str = "upi"
     old_doc_ids: List[str] = field(default_factory=list)  # removed after success
     source_doc_id: str = ""  # tree to copy when action is "reuse"
 
@@ -130,16 +132,17 @@ def plan_sync(
     base = manifest_path.parent.parent  # manifest paths are relative to this
     # The older manifest has "category" and one row per tab; the most specific wins.
     rank = {"current": 0, "consolidated": 1, "withdrawn": 2}
-    records: Dict[str, Tuple[Path, str]] = {}
+    records: Dict[str, Tuple[Path, str, str]] = {}
     for row in sorted(rows, key=lambda r: rank.get(r.get("status") or r.get("category"), 0)):
         status = row.get("status") or row.get("category")
-        records[row["id"]] = (base / row["file"], status)
+        product = normalize_product(row.get("product") or "upi")
+        records[row["id"]] = (base / row["file"], status, product)
     entries = {e.doc_id: e for e in catalog.load_catalog()}
 
     # Which catalog entries belong to which circular?
     owned: Dict[str, List[CatalogEntry]] = {}
     claimed = set()
-    for record_id, (pdf, _) in records.items():
+    for record_id, (pdf, _, _) in records.items():
         for entry in entries.values():
             if entry.doc_id == make_doc_id(pdf) or _belongs_to(entry.filename, record_id, pdf):
                 owned.setdefault(record_id, []).append(entry)
@@ -148,7 +151,7 @@ def plan_sync(
     leftovers = [e for e in entries.values() if e.doc_id not in claimed]
     # PDFs that already have their own tree need no match (and no repeat OCR).
     candidates = {
-        i: pdf for i, (pdf, _) in records.items()
+        i: pdf for i, (pdf, _, _) in records.items()
         if pdf.is_file() and not catalog.has_document(make_doc_id(pdf))
     }
     text_matches = _match_by_text(catalog, leftovers, candidates)
@@ -157,7 +160,7 @@ def plan_sync(
         claimed.add(entry.doc_id)
 
     plan = SyncPlan(unmatched=[e for e in entries.values() if e.doc_id not in claimed])
-    for record_id, (pdf, status) in records.items():
+    for record_id, (pdf, status, product) in records.items():
         mine = owned.get(record_id, [])
         if status == "withdrawn" and not include_withdrawn:
             plan.withdrawn.extend(mine)
@@ -168,15 +171,29 @@ def plan_sync(
         doc_id = make_doc_id(pdf)
         old = [e.doc_id for e in mine if e.doc_id != doc_id]
         if not force and catalog.has_document(doc_id):
-            if doc_id in entries and not old:
+            if doc_id in entries and not old and entries[doc_id].product == product:
                 plan.unchanged += 1
                 continue
-            plan.tasks.append(Task(record_id, pdf, doc_id, "restore", old))
+            plan.tasks.append(
+                Task(record_id, pdf, doc_id, "restore", product=product, old_doc_ids=old)
+            )
         elif not force and record_id in text_matches:
             source = text_matches[record_id].doc_id
-            plan.tasks.append(Task(record_id, pdf, doc_id, "reuse", old, source))
+            plan.tasks.append(
+                Task(
+                    record_id,
+                    pdf,
+                    doc_id,
+                    "reuse",
+                    product=product,
+                    old_doc_ids=old,
+                    source_doc_id=source,
+                )
+            )
         else:
-            plan.tasks.append(Task(record_id, pdf, doc_id, "build", old))
+            plan.tasks.append(
+                Task(record_id, pdf, doc_id, "build", product=product, old_doc_ids=old)
+            )
     return plan
 
 

@@ -73,7 +73,11 @@ def main() -> None:
         sys.exit(1)
 
     if args.question:
-        result = pipeline.query(args.question)
+        try:
+            result = pipeline.query(args.question)
+        except Exception as exc:
+            print(f"Error: {exc}")
+            sys.exit(1)
         if args.json:
             print(result.model_dump_json(indent=2))
         else:

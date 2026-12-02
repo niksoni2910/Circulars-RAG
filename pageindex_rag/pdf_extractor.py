@@ -32,7 +32,7 @@ def _configure_tesseract() -> None:
 
 _configure_tesseract()
 
-# Patterns tailored to NPCI / RBI / UPI circulars
+# Patterns tailored to NPCI / RBI UPI and RuPay circulars
 CIRCULAR_NO_PATTERNS = [
     re.compile(r"(NPCI/UPI/OC\s*(?:No\.?|no\.?)?\s*[\dA-Za-z\-/]+(?:/\d{4}-\d{2,4})?)", re.IGNORECASE),
     re.compile(r"(NPCI/[A-Z]+/OC\s*(?:No\.?|no\.?)?\s*[\dA-Za-z\-/]+)", re.IGNORECASE),
@@ -81,7 +81,17 @@ def extract_pdf_pages(pdf_path: Path, ocr_dpi: int = 150) -> Tuple[List[PageCont
                 try:
                     with _OCR_LOCK:
                         tp = page.get_textpage_ocr(language="eng", dpi=ocr_dpi, full=True)
-                        ocr_text = (page.get_text("text", textpage=tp) or "").strip()
+                        ocr_text = (page.get_text("text", textpage=tp, sort=True) or "").strip()
+                        table_cues = re.search(
+                            r"\b(?:particulars|cumulative|per transaction)\b",
+                            ocr_text,
+                            re.IGNORECASE,
+                        )
+                        if table_cues and ocr_dpi < 300:
+                            high_res_tp = page.get_textpage_ocr(language="eng", dpi=300, full=True)
+                            high_res_text = (page.get_text("text", textpage=high_res_tp, sort=True) or "").strip()
+                            if high_res_text:
+                                ocr_text = high_res_text
                     if len(ocr_text) > len(raw_text):
                         raw_text = ocr_text
                         ocr_pages_count += 1

@@ -10,11 +10,12 @@ from .config import PipelineConfig
 from .llm_client import LLMClient
 from .models import PageContent, PageNode, CircularMetadata, DocumentTree
 from .pdf_extractor import extract_pdf_pages, extract_circular_metadata
+from .topics import infer_product, normalize_product
 
 logger = logging.getLogger(__name__)
 
 
-TREE_GENERATION_SYSTEM_PROMPT = """You are a PageIndex document structuring expert for financial & regulatory circulars (such as NPCI UPI circulars).
+TREE_GENERATION_SYSTEM_PROMPT = """You are a PageIndex document structuring expert for financial and regulatory circulars such as NPCI UPI and RuPay circulars.
 Your job is to convert a document's pages into a hierarchical PageIndex tree (JSON) so an LLM can navigate it without vector embeddings.
 
 Rules:
@@ -67,7 +68,7 @@ Identify new sections/subsections in these pages and return ONLY valid JSON:
 }}"""
 
 
-NODE_SUMMARY_PROMPT = """Summarize the following section from an NPCI UPI circular in 1-3 concise sentences.
+NODE_SUMMARY_PROMPT = """Summarize the following section from an NPCI UPI or RuPay circular in 1-3 concise sentences.
 Focus on specific rules, transaction limits, timelines, applicability, and definitions.
 
 Section Title: {title}
@@ -84,7 +85,12 @@ class PageIndexTreeBuilder:
         self.config = config
         self.llm = llm_client
 
-    def build_from_pdf(self, pdf_path: Path, use_llm: Optional[bool] = None) -> DocumentTree:
+    def build_from_pdf(
+        self,
+        pdf_path: Path,
+        use_llm: Optional[bool] = None,
+        product: Optional[str] = None,
+    ) -> DocumentTree:
         """
         Extract pages from a PDF and build its PageIndex DocumentTree.
 
@@ -92,9 +98,11 @@ class PageIndexTreeBuilder:
             pdf_path: Path to the circular PDF.
             use_llm: Override whether to use LLM for tree/summary generation.
                      Defaults to True if llm_client is provided and configured.
+            product: Optional NPCI product override; otherwise inferred from the path.
         """
         pages, toc = extract_pdf_pages(pdf_path)
         metadata = extract_circular_metadata(pdf_path, pages)
+        metadata.product = normalize_product(product) if product else infer_product(str(pdf_path))
 
         if use_llm is None:
             should_use_llm = self.llm is not None and self.config.llm.is_configured
@@ -113,7 +121,15 @@ class PageIndexTreeBuilder:
             )
 
         if should_use_llm:
-            structure = self._build_with_llm(pages, toc, metadata)
+            try:
+                structure = self._build_with_llm(pages, toc, metadata)
+            except Exception as exc:
+                logger.warning(
+                    "LLM tree generation failed for '%s' (%s); using heuristic fallback",
+                    pdf_path.name,
+                    exc,
+                )
+                structure = self._build_heuristic(pages, toc, metadata)
         else:
             structure = self._build_heuristic(pages, toc, metadata)
 

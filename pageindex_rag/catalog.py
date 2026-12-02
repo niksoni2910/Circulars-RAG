@@ -9,11 +9,16 @@ from pathlib import Path
 from typing import List, Dict, Optional, Tuple
 
 from .models import DocumentTree, CatalogEntry
+from .topics import classify_topics, infer_product, normalize_product, topic_search_terms
 
 logger = logging.getLogger(__name__)
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+", re.IGNORECASE)
 _YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
+_CIRCULAR_ID_RE = re.compile(
+    r"\b(?:OC|Circular)\s*(?:No\.?\s*)?0*(\d{1,4})\s*([A-Z]?)\b",
+    re.IGNORECASE,
+)
 _STOP_WORDS = {
     "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "how",
     "in", "is", "it", "of", "on", "or", "the", "to", "what", "when", "where",
@@ -22,7 +27,7 @@ _STOP_WORDS = {
 
 
 class PageIndexCatalog:
-    """Manage document trees and a year-grouped corpus routing tree."""
+    """Manage document trees and a year/topic-grouped corpus routing tree."""
 
     def __init__(self, output_dir: Path):
         self.output_dir = Path(output_dir)
@@ -36,6 +41,9 @@ class PageIndexCatalog:
 
     def save_document_tree(self, tree: DocumentTree) -> Path:
         """Save one PageIndex tree and update the corpus-level tree."""
+        tree.metadata.product = normalize_product(
+            tree.metadata.product or infer_product(tree.metadata.filename)
+        )
         tree_filename = f"{tree.metadata.doc_id}_tree.json"
         tree_path = self.trees_dir / tree_filename
         tree_path.write_text(tree.model_dump_json(indent=2), encoding="utf-8")
@@ -43,10 +51,17 @@ class PageIndexCatalog:
         entry = CatalogEntry(
             doc_id=tree.metadata.doc_id,
             filename=tree.metadata.filename,
+            product=normalize_product(tree.metadata.product),
             circular_number=tree.metadata.circular_number,
             date=tree.metadata.date,
             subject=tree.metadata.subject,
             references=tree.metadata.references,
+            topics=classify_topics(
+                tree.metadata.subject,
+                tree.metadata.doc_description,
+                tree.metadata.filename,
+                product=tree.metadata.product,
+            ),
             page_count=tree.metadata.page_count,
             doc_description=tree.metadata.doc_description,
             tree_file=str(Path("trees") / tree_filename),
@@ -65,7 +80,15 @@ class PageIndexCatalog:
         return DocumentTree.model_validate_json(tree_path.read_text(encoding="utf-8"))
 
     def has_document(self, doc_id: str) -> bool:
-        return (self.trees_dir / f"{doc_id}_tree.json").exists()
+        tree_path = self.trees_dir / f"{doc_id}_tree.json"
+        if not tree_path.exists() or tree_path.stat().st_size == 0:
+            return False
+        try:
+            DocumentTree.model_validate_json(tree_path.read_text(encoding="utf-8"))
+            return True
+        except Exception as exc:
+            logger.warning("Ignoring invalid PageIndex tree '%s': %s", tree_path, exc)
+            return False
 
     def load_catalog(self) -> List[CatalogEntry]:
         """Flatten document leaves from the corpus tree.
@@ -77,7 +100,9 @@ class PageIndexCatalog:
                 return []
             try:
                 raw = json.loads(self.legacy_catalog_path.read_text(encoding="utf-8"))
-                entries = [CatalogEntry.model_validate(item) for item in raw]
+                entries = self._enrich_entries(
+                    [CatalogEntry.model_validate(item) for item in raw]
+                )
                 self.save_catalog(entries)
                 return entries
             except Exception as exc:
@@ -86,11 +111,21 @@ class PageIndexCatalog:
 
         try:
             root = json.loads(self.corpus_tree_path.read_text(encoding="utf-8"))
-            entries = []
-            for group in root.get("children", []):
-                for leaf in group.get("children", []):
-                    if leaf.get("node_type") == "document" and isinstance(leaf.get("metadata"), dict):
-                        entries.append(CatalogEntry.model_validate(leaf["metadata"]))
+            entries_by_id: Dict[str, CatalogEntry] = {}
+
+            def collect(node: dict) -> None:
+                if node.get("node_type") == "document" and isinstance(node.get("metadata"), dict):
+                    entry = CatalogEntry.model_validate(node["metadata"])
+                    entries_by_id.setdefault(entry.doc_id, entry)
+                    return
+                for child in node.get("children", []):
+                    if isinstance(child, dict):
+                        collect(child)
+
+            collect(root)
+            entries = self._enrich_entries(list(entries_by_id.values()))
+            if root.get("schema_version") != 3 and (entries or not root.get("children")):
+                self.save_catalog(entries)
             # A prior interrupted migration may have left the old file behind.
             if self.legacy_catalog_path.exists():
                 self.legacy_catalog_path.unlink()
@@ -100,44 +135,58 @@ class PageIndexCatalog:
             return []
 
     def save_catalog(self, entries: List[CatalogEntry]) -> None:
-        """Persist document metadata as a year-grouped corpus tree."""
+        """Persist document metadata in year and topic groups."""
+        entries = self._enrich_entries(entries)
         sorted_entries = sorted(entries, key=lambda e: (self._year_for_entry(e), e.filename.lower()), reverse=True)
-        grouped: Dict[str, List[CatalogEntry]] = defaultdict(list)
+        grouped: Dict[str, Dict[str, List[CatalogEntry]]] = defaultdict(lambda: defaultdict(list))
         for entry in sorted_entries:
-            grouped[self._year_for_entry(entry)].append(entry)
+            for topic in entry.topics:
+                grouped[self._year_for_entry(entry)][topic].append(entry)
 
         children = []
         for year in sorted(grouped, reverse=True):
-            docs = grouped[year]
-            # Parent summaries help a tree reader understand and route into a
-            # branch; leaf summaries carry the compact description used to
-            # choose the individual circular.
-            group_summary = " ".join(
-                self._entry_summary(e) for e in docs if self._entry_summary(e)
-            )
+            topic_groups = []
+            year_docs = {
+                entry.doc_id: entry
+                for docs in grouped[year].values()
+                for entry in docs
+            }
+            year_summary = " ".join(self._entry_summary(e) for e in year_docs.values())
+            for topic in sorted(grouped[year], key=lambda value: value.lower()):
+                docs = grouped[year][topic]
+                topic_summary = " ".join(self._entry_summary(e) for e in docs)
+                topic_groups.append({
+                    "node_id": f"topic-{year}-{self._slug(topic)}",
+                    "node_type": "topic_group",
+                    "title": topic,
+                    "summary": f"{len(docs)} circulars. " + topic_summary[:3000],
+                    "children": [
+                        {
+                            "node_id": f"{entry.doc_id}-{self._slug(topic)}",
+                            "node_type": "document",
+                            "title": entry.subject or entry.filename,
+                            "summary": self._entry_summary(entry),
+                            "metadata": entry.model_dump(),
+                        }
+                        for entry in sorted(docs, key=lambda e: e.filename.lower())
+                    ],
+                })
             children.append({
                 "node_id": f"year-{year.lower().replace(' ', '-')}",
                 "node_type": "year_group",
                 "title": f"Circulars issued in {year}",
-                "summary": f"{len(docs)} circulars. " + group_summary[:3000],
-                "children": [
-                    {
-                        "node_id": entry.doc_id,
-                        "node_type": "document",
-                        "title": entry.subject or entry.filename,
-                        "summary": self._entry_summary(entry),
-                        "metadata": entry.model_dump(),
-                    }
-                    for entry in sorted(docs, key=lambda e: e.filename.lower())
-                ],
+                "summary": f"{len(year_docs)} circulars across {len(topic_groups)} topics. "
+                + year_summary[:3000],
+                "children": topic_groups,
             })
 
         payload = {
-            "schema_version": 1,
+            "schema_version": 3,
             "node_id": "root",
             "node_type": "corpus_root",
-            "title": "NPCI UPI Circulars",
-            "summary": f"{len(sorted_entries)} circulars organized into {len(children)} year groups.",
+            "title": self._catalog_title(sorted_entries),
+            "summary": f"{len(sorted_entries)} circulars organized by issue year and topic "
+            f"across {len(children)} year groups.",
             "children": children,
         }
         partial = self.corpus_tree_path.with_suffix(".json.part")
@@ -164,12 +213,23 @@ class PageIndexCatalog:
 
         fields: Dict[str, Dict[str, str]] = {}
         document_frequency = Counter()
+        entries_by_id = {entry.doc_id: entry for entry in entries}
         for entry in entries:
+            related_entries = [
+                entries_by_id[doc_id]
+                for doc_id in entry.related_doc_ids
+                if doc_id in entries_by_id
+            ]
             fields[entry.doc_id] = {
                 "number": f"{entry.circular_number} {entry.filename}",
                 "subject": entry.subject,
                 "references": " ".join(entry.references),
                 "summary": self._entry_summary(entry),
+                "topics": " ".join(topic_search_terms(entry.topics)),
+                "related": " ".join(
+                    f"{related.circular_number} {related.subject}"
+                    for related in related_entries
+                ),
             }
             all_tokens = set(_TOKEN_RE.findall(" ".join(fields[entry.doc_id].values()).lower()))
             document_frequency.update(all_tokens)
@@ -187,6 +247,8 @@ class PageIndexCatalog:
                     (6.0 if token in field_tokens["number"] else 0.0),
                     (4.0 if token in field_tokens["subject"] else 0.0),
                     (5.0 if token in field_tokens["references"] else 0.0),
+                    (3.0 if token in field_tokens["topics"] else 0.0),
+                    (4.5 if token in field_tokens["related"] else 0.0),
                     (1.0 if token in field_tokens["summary"] else 0.0),
                 )
                 score += idf * weight
@@ -215,17 +277,95 @@ class PageIndexCatalog:
 
     def format_for_llm(self, entries: Optional[List[CatalogEntry]] = None) -> str:
         items = entries if entries is not None else self.load_catalog()
+        entries_by_id = {entry.doc_id: entry for entry in self.load_catalog()}
         lines = []
         for e in items:
             refs = f" | Refs: {', '.join(e.references)}" if e.references else ""
+            topics = f"  topics: {', '.join(e.topics)}\n" if e.topics else ""
+            related_entries = [
+                entries_by_id[doc_id]
+                for doc_id in e.related_doc_ids
+                if doc_id in entries_by_id
+            ]
+            related = ""
+            if related_entries:
+                labels = [
+                    f"{entry.circular_number or entry.filename} - {entry.subject or entry.filename}"
+                    for entry in related_entries
+                ]
+                related = f"  related circulars: {'; '.join(labels)}\n"
             desc = self._entry_summary(e)
             lines.append(
                 f"- doc_id: {e.doc_id}\n"
+                f"  product: {e.product.upper()}\n"
                 f"  circular: {e.circular_number or 'N/A'} | date: {e.date or 'N/A'} | pages: {e.page_count}{refs}\n"
+                f"{topics}"
+                f"{related}"
                 f"  subject: {e.subject}\n"
                 f"  summary: {desc}"
             )
         return "\n".join(lines)
+
+    @classmethod
+    def _enrich_entries(cls, entries: List[CatalogEntry]) -> List[CatalogEntry]:
+        """Infer topics and resolve unambiguous circular references."""
+        enriched = []
+        for entry in entries:
+            product = normalize_product(entry.product or infer_product(entry.filename))
+            topics = classify_topics(
+                entry.subject,
+                entry.doc_description,
+                entry.filename,
+                product=product,
+            )
+            enriched.append(
+                entry.model_copy(update={
+                    "product": product,
+                    "topics": topics,
+                    "related_doc_ids": [],
+                })
+            )
+
+        by_number: Dict[str, List[CatalogEntry]] = defaultdict(list)
+        for entry in enriched:
+            number = cls._circular_key(entry.circular_number) or cls._circular_key(entry.filename)
+            if number:
+                by_number[number].append(entry)
+
+        related: Dict[str, set] = {entry.doc_id: set() for entry in enriched}
+        for entry in enriched:
+            for reference in entry.references:
+                key = cls._circular_key(reference)
+                matches = by_number.get(key, []) if key else []
+                if len(matches) == 1 and matches[0].doc_id != entry.doc_id:
+                    target = matches[0]
+                    related[entry.doc_id].add(target.doc_id)
+                    related[target.doc_id].add(entry.doc_id)
+
+        return [
+            entry.model_copy(update={"related_doc_ids": sorted(related[entry.doc_id])})
+            for entry in enriched
+        ]
+
+    @staticmethod
+    def _circular_key(value: str) -> str:
+        match = _CIRCULAR_ID_RE.search(value or "")
+        if not match:
+            return ""
+        return f"{int(match.group(1))}{match.group(2).upper()}"
+
+    @staticmethod
+    def _slug(value: str) -> str:
+        return re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
+
+    @staticmethod
+    def _catalog_title(entries: List[CatalogEntry]) -> str:
+        products = {entry.product for entry in entries}
+        if products == {"rupay"}:
+            return "NPCI RuPay Circulars"
+        if "rupay" in products:
+            return "NPCI UPI and RuPay Circulars"
+        return "NPCI UPI Circulars"
 
     @staticmethod
     def _year_for_entry(entry: CatalogEntry) -> str:

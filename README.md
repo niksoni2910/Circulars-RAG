@@ -1,8 +1,16 @@
 # Circulars PageIndex RAG (Vectorless)
 
-A **vectorless, reasoning-based RAG system** for NPCI UPI Circulars using the **PageIndex** paradigm.
+A **vectorless, reasoning-based RAG system** for NPCI UPI and RuPay Circulars using the **PageIndex** paradigm.
 
 Unlike traditional chunk-and-embed RAG (`general_rag_pipeline`), this system uses **zero vector databases, zero embeddings, and zero fixed-size chunking**. Instead, it builds a hierarchical **PageIndex tree** for each circular and uses two-stage LLM reasoning to navigate directly to the exact circular and page(s).
+
+The corpus catalog groups circulars by issue year and inferred topic, using
+separate topic vocabularies for UPI and RuPay (for example, mandates and
+authentication for UPI, and card benefits, interchange, and issuance for RuPay).
+It also resolves circular references to related catalog entries when the
+referenced circular number is unambiguous. These labels support routing and
+discovery; PageIndex trees and physical PDF pages remain the source of truth for
+answers and citations.
 
 ## Architecture
 

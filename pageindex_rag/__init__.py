@@ -1,5 +1,5 @@
 """
-PageIndex Vectorless RAG for NPCI UPI Circulars.
+PageIndex Vectorless RAG for NPCI UPI and RuPay Circulars.
 
 Instead of chunking and vector embeddings, this package builds a hierarchical
 PageIndex tree for each circular and performs two-stage LLM reasoning:

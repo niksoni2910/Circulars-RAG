@@ -79,11 +79,16 @@ def run_sync(pipeline: CircularsRAGPipeline, manifest: Path, args) -> int:
 
     def _apply(task) -> str:
         if task.action == "build":
-            tree = pipeline.indexer.build_from_pdf(task.pdf, use_llm=use_llm)
+            tree = pipeline.indexer.build_from_pdf(
+                task.pdf,
+                use_llm=use_llm,
+                product=task.product,
+            )
         elif task.action == "reuse":
             tree = reuse_tree(catalog, task)
         else:
             tree = catalog.load_document_tree(task.doc_id)
+        tree.metadata.product = task.product
         with lock:
             catalog.save_document_tree(tree)
             # Old versions go only once the replacement is saved.

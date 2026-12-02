@@ -12,12 +12,13 @@ from .models import CatalogEntry, DocumentTree, RetrievedNode, RetrievalResult
 logger = logging.getLogger(__name__)
 
 
-STAGE1_CATALOG_PROMPT = """You are a vectorless document router for NPCI UPI regulatory circulars.
+STAGE1_CATALOG_PROMPT = """You are a vectorless document router for NPCI UPI and RuPay regulatory circulars.
 Given a user question and the Circulars Catalog below, identify which circular(s) are most likely to contain the answer.
 Pay special attention to:
 - Exact circular numbers (e.g. OC 192, OC 141A)
 - Addendums or amendments (e.g. if an addendum updates an earlier circular, select BOTH!)
-- Subject and summary relevance.
+- Subject, summary, and topic relevance.
+- Related circulars listed in the catalog when an amendment or reference is relevant.
 
 Select at most {max_docs} circulars.
 
@@ -29,7 +30,7 @@ Return ONLY valid JSON. Do not include overall reasoning; give each selected ite
 }}"""
 
 
-STAGE2_TREE_SEARCH_PROMPT = """You are performing PageIndex vectorless tree search inside an NPCI UPI circular.
+STAGE2_TREE_SEARCH_PROMPT = """You are performing PageIndex vectorless tree search inside an NPCI UPI or RuPay circular.
 Given the user question and the document's hierarchical PageIndex tree (without raw text), select the node(s) most likely to contain the answer.
 Select at most {max_nodes} nodes. Prefer specific child nodes over broad parent nodes when possible.
 
@@ -203,14 +204,22 @@ class VectorlessRetriever:
         sys_prompt = STAGE1_CATALOG_PROMPT.format(max_docs=self.config.retrieval.max_docs_to_retrieve)
         user_prompt = f"User Question: {query}\n\nCirculars Catalog ({len(entries)} documents):\n{catalog_text}"
 
-        result = self.llm.chat_json(
-            messages=[
-                {"role": "system", "content": sys_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-            model=self.config.llm.effective_query_model,
-            max_tokens=512,
-        )
+        try:
+            result = self.llm.chat_json(
+                messages=[
+                    {"role": "system", "content": sys_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                model=self.config.llm.effective_query_model,
+                max_tokens=512,
+            )
+        except Exception as exc:
+            logger.warning("Stage 1 document selection failed (%s); using CPU shortlist", exc)
+            selected = [
+                {"doc_id": entry.doc_id, "reason": "Selected by corpus catalog lexical routing"}
+                for entry in entries[: self.config.retrieval.max_docs_to_retrieve]
+            ]
+            return selected, "LLM unavailable; used corpus-tree and lexical routing fallback."
 
         thinking = result.get("thinking", "") if isinstance(result, dict) else ""
         raw_selected = result.get("selected_docs", []) if isinstance(result, dict) else []
@@ -244,13 +253,21 @@ class VectorlessRetriever:
             f"PageIndex Tree:\n{json.dumps(skeleton, indent=2, ensure_ascii=False)}"
         )
 
-        result = self.llm.chat_json(
-            messages=[
-                {"role": "system", "content": sys_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-            model=self.config.llm.effective_query_model,
-        )
+        try:
+            result = self.llm.chat_json(
+                messages=[
+                    {"role": "system", "content": sys_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                model=self.config.llm.effective_query_model,
+            )
+        except Exception as exc:
+            logger.warning("Stage 2 tree search failed (%s); using bounded tree fallback", exc)
+            nodes = [
+                {"node_id": str(node["node_id"]), "reason": "Selected by bounded tree fallback"}
+                for node in skeleton[: self.config.retrieval.max_nodes_per_doc]
+            ]
+            return nodes, "LLM unavailable; selected the top PageIndex nodes as a bounded fallback."
 
         thinking = result.get("thinking", "") if isinstance(result, dict) else ""
         raw_nodes = result.get("node_list", []) if isinstance(result, dict) else []

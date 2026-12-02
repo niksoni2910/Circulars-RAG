@@ -20,6 +20,7 @@ from pageindex_rag.catalog import PageIndexCatalog
 from pageindex_rag.retriever import VectorlessRetriever
 from pageindex_rag.answerer import GroundedAnswerer
 from pageindex_rag.pdf_extractor import make_doc_id
+from pageindex_rag.topics import infer_product, normalize_product
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +45,7 @@ class CircularsRAGPipeline:
         pdf_path: str | Path,
         force: bool = False,
         use_llm: Optional[bool] = None,
+        product: Optional[str] = None,
     ) -> DocumentTree:
         """
         Index a single circular PDF into a PageIndex hierarchical tree.
@@ -52,17 +54,24 @@ class CircularsRAGPipeline:
             pdf_path: Path to the circular PDF.
             force: Re-index even if the tree JSON already exists.
             use_llm: Override LLM tree building (defaults to True if LLM is configured).
+            product: Optional NPCI product override; otherwise inferred from the path.
         """
         path = Path(pdf_path)
         if not path.exists():
             raise FileNotFoundError(f"PDF not found: {path}")
 
+        expected_product = normalize_product(product) if product else infer_product(str(path))
         doc_id = make_doc_id(path)
         if not force and self.catalog.has_document(doc_id):
-            logger.info("Already indexed (skipping): %s", path.name)
-            return self.catalog.load_document_tree(doc_id)
+            tree = self.catalog.load_document_tree(doc_id)
+            if tree.metadata.product != expected_product:
+                tree.metadata.product = expected_product
+                self.catalog.save_document_tree(tree)
+            else:
+                logger.info("Already indexed (skipping): %s", path.name)
+            return tree
 
-        tree = self.indexer.build_from_pdf(path, use_llm=use_llm)
+        tree = self.indexer.build_from_pdf(path, use_llm=use_llm, product=expected_product)
         self.catalog.save_document_tree(tree)
         return tree
 
