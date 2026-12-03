@@ -1,4 +1,4 @@
-"""Reading corpus_tree.json survives a brief failure (a file held by another process)."""
+"""Reading catalog.json survives a brief failure (a file held by another process)."""
 
 from pathlib import Path
 
@@ -20,7 +20,7 @@ def test_catalog_read_is_retried_after_a_brief_failure(tmp_path: Path, monkeypat
     failures = {"left": 1}
 
     def flaky_read(self, *args, **kwargs):
-        if self == catalog.corpus_tree_path and failures["left"]:
+        if self == catalog.catalog_path and failures["left"]:
             failures["left"] -= 1
             raise PermissionError("file in use by another process")
         return original(self, *args, **kwargs)

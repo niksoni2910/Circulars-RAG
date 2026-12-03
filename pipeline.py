@@ -73,7 +73,8 @@ class CircularsRAGPipeline:
 
         tree = self.indexer.build_from_pdf(path, use_llm=use_llm, product=expected_product)
         routed = self.place_topics(tree) if use_llm is not False else None
-        self.catalog.save_document_tree(tree, routed_topics=routed)
+        subtopics = self.place_subtopics(tree, routed) if routed else None
+        self.catalog.save_document_tree(tree, routed_topics=routed, routed_subtopics=subtopics)
         return tree
 
     def place_topics(self, tree: DocumentTree) -> Optional[list]:
@@ -92,6 +93,22 @@ class CircularsRAGPipeline:
         if topics:
             logger.info("Placed %s in: %s", meta.filename, "; ".join(topics))
         return topics or None
+
+    def place_subtopics(self, tree: DocumentTree, topics: Optional[list]) -> Optional[list]:
+        """Subtopics in those of a circular's topics that are split into subtopics,
+        chosen by reading each topic's agents.md guide. None when none was chosen; the
+        keyword lists in topics.py decide then."""
+        if not self.config.llm.is_configured or not topics:
+            return None
+        meta = tree.metadata
+        subtopics = self.retriever.navigator.place_subtopics(
+            normalize_product(meta.product or infer_product(meta.filename)),
+            topics,
+            meta.circular_number,
+            meta.subject,
+            meta.doc_description,
+        )
+        return subtopics or None
 
     def retrieve(self, query: str) -> RetrievalResult:
         """Read the agents.md library, then the chosen circulars' trees, to find pages."""
@@ -125,7 +142,7 @@ class CircularsRAGPipeline:
             "llm_indexed": sum(1 for e in entries if e.indexing_mode == "llm"),
             "heuristic_indexed": sum(1 for e in entries if e.indexing_mode == "heuristic"),
             "total_pages": sum(e.page_count for e in entries),
-            "corpus_tree_path": str(self.catalog.corpus_tree_path),
+            "catalog_path": str(self.catalog.catalog_path),
         }
 
 

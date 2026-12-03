@@ -119,6 +119,41 @@ RUPAY_TOPIC_KEYWORDS: Dict[str, Tuple[str, ...]] = {
 TOPIC_KEYWORDS = {**UPI_TOPIC_KEYWORDS, **RUPAY_TOPIC_KEYWORDS}
 _TOPIC_ORDER = {topic: index for index, topic in enumerate(TOPIC_KEYWORDS)}
 
+# Topics whose guide is too long for one prompt are split into subtopics, one more
+# level of agents.md guides. The last subtopic of each has no keywords: it takes the
+# circulars that match none of the others. Labels are unique across topics.
+SUBTOPIC_KEYWORDS: Dict[str, Dict[str, Tuple[str, ...]]] = {
+    "RuPay insurance & cardholder benefits": {
+        "Insurance program circulars": (
+            "insurance program", "insurance programme", "insurer", "closure of rupay insurance",
+            "covid insurance",
+        ),
+        "Insurance claims process (Annexure A)": ("claims process", "claim process", "annexure a"),
+        "Insurance FAQs and benefit tables (Annexure B)": ("frequently asked questions", "faq", "annexure b"),
+        "Insurance claim and declaration forms (Annexures C and D)": (
+            "claim form", "declaration form", "annexure c", "annexure d",
+        ),
+        "Lounge access and other card benefits": ("lounge", "benefit", "reward", "cashback", "offer"),
+        "Other insurance and benefit circulars": (),
+    },
+    "Reconciliation & disputes": {
+        "Chargebacks, dispute rules and arbitration": (
+            "chargeback", "chargebacks", "dispute", "disputes", "arbitration", "nrp", "prd", "tcc",
+            "good faith", "adjustment", "adjustments", "tat", "turnaround",
+        ),
+        "Complaints and UDIR (UPI Help)": (
+            "complaint", "complaints", "udir", "upi help", "odr", "myupi", "grievance",
+        ),
+        "Reconciliation, declines and deemed transactions": (
+            "reconciliation", "declined", "timed out", "deemed", "response code", "response codes", "rrn",
+            "retrieval reference number", "account statement", "narration",
+        ),
+        "Refunds, returns and reversals": ("refund", "refunds", "return", "returns", "reversal", "rrc"),
+        "Penalties and compliance": ("penalty", "penalties", "non compliance", "waiver", "interchange"),
+        "Other reconciliation and dispute circulars": (),
+    },
+}
+
 
 def _normalize(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
@@ -153,6 +188,25 @@ def classify_topics(*texts: str, product: str = "upi") -> List[str]:
         if any(f" {_normalize(keyword)} " in normalized for keyword in keywords)
     ]
     return matched or [f"General {product.upper()}"]
+
+
+def topic_subtopics(topic: str) -> List[str]:
+    """Subtopic labels of a split topic in guide order, or [] for a topic that is not split."""
+    return list(SUBTOPIC_KEYWORDS.get(topic, {}))
+
+
+def classify_subtopics(topic: str, *texts: str) -> List[str]:
+    """Subtopics of a split topic whose keywords appear in the texts, or its last
+    ("Other ...") subtopic; [] for a topic that is not split."""
+    labels = SUBTOPIC_KEYWORDS.get(topic)
+    if not labels:
+        return []
+    normalized = f" {_normalize(' '.join(texts))} "
+    matched = [
+        label for label, keywords in labels.items()
+        if keywords and any(f" {_normalize(keyword)} " in normalized for keyword in keywords)
+    ]
+    return matched or [list(labels)[-1]]
 
 
 def sort_topics(topics: Iterable[str]) -> List[str]:

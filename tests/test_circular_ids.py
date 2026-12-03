@@ -18,6 +18,10 @@ from pageindex_rag.circular_ids import circular_keys
     ("Compare OC 76A with OC 76C", {"76A", "76C"}),
     ("rupay - oc050 - insurance program_3919.pdf", {"50"}),  # the download id is not a number
     ("the OC is 12", set()),
+    ("NPCI/UPI/2019-20/0C/76", {"76"}),  # OCR read "OC" as "0C"
+    ("NPCI/UPI/OC/161/2022-23", {"161"}),
+    ("NPCI/UPI/2023-24/OC.163A", {"163A"}),
+    ("stored at 10C", set()),  # a temperature, not "0C"
 ])
 def test_circular_keys(text, keys):
     assert circular_keys(text) == keys

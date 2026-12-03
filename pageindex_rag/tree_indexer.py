@@ -85,6 +85,31 @@ Content (Pages {start_index}-{end_index}):
 Return ONLY the summary text (no preamble)."""
 
 
+SECTION_TITLE_PROMPT = """Below are pages {start_index}-{end_index} of an NPCI UPI or RuPay document ("{document}"), from its part titled "{parent}".
+These pages were split off by page count, so their title says nothing about what is on them.
+Write a title and a summary that name what these pages contain: the specific rules, the tables and
+what their rows list, limits, percentages, amounts, dates, codes, questions answered and forms,
+so a reader can tell from the title and summary alone whether an answer is on these pages.
+
+Return ONLY valid JSON:
+{{"title": "<at most 12 words>", "summary": "<2-3 sentences>"}}"""
+
+# Titles of sections split off by page count (_split_large_nodes, _build_heuristic, a
+# failed multi-pass batch): "Annexure B (pp. 8-12)", "Subject (Pages 6-10)", "Pages 3-4".
+PAGE_RANGE_TITLE_RE = re.compile(r"\((?:pp\.|Pages)\s*\d+\s*-\s*\d+\)\s*$|^Pages\s+\d+\s*-\s*\d+$")
+SECTION_TEXT_CHARS = 9000
+
+
+def page_range_nodes(nodes: List[PageNode], parent: str = "") -> List[Tuple[PageNode, str]]:
+    """(node, parent title) of every section whose title is only a page range."""
+    found = []
+    for node in nodes:
+        if PAGE_RANGE_TITLE_RE.search(node.title):
+            found.append((node, parent))
+        found += page_range_nodes(node.nodes, node.title)
+    return found
+
+
 class PageIndexTreeBuilder:
     """Builds a PageIndex DocumentTree from a circular PDF."""
 
@@ -147,13 +172,16 @@ class PageIndexTreeBuilder:
         if not metadata.doc_description:
             metadata.doc_description = self._fallback_doc_description(metadata, pages)
 
-        return DocumentTree(
+        tree = DocumentTree(
             metadata=metadata,
             structure=structure,
             pages=pages,
             indexed_at=datetime.now(timezone.utc).isoformat(),
             indexing_mode=indexing_mode,
         )
+        if should_use_llm:
+            self.retitle_page_ranges(tree)
+        return tree
 
     # ------------------------------------------------------------------
     # LLM-based PageIndex Tree Construction
@@ -288,6 +316,43 @@ class PageIndexTreeBuilder:
                 )
 
         return all_nodes
+
+    def retitle_page_ranges(self, tree: DocumentTree) -> int:
+        """Give each section split off by page count a title and summary from its pages,
+        written by the LLM. Returns how many sections changed; a section the LLM gives no
+        title for keeps its page-range title (and is tried again on the next run)."""
+        changed = 0
+        document = tree.metadata.subject or tree.metadata.filename
+        for node, parent in page_range_nodes(tree.structure):
+            text = "\n\n".join(
+                f"[page {p.page_number}]\n{p.text}" for p in tree.pages
+                if node.start_index <= p.page_number <= node.end_index
+            )[:SECTION_TEXT_CHARS]
+            if not text.strip():
+                continue
+            prompt = SECTION_TITLE_PROMPT.format(
+                start_index=node.start_index, end_index=node.end_index, document=document,
+                parent=re.sub(PAGE_RANGE_TITLE_RE, "", parent).strip() or document,
+            )
+            try:
+                result = self.llm.chat_json(
+                    messages=[{"role": "system", "content": prompt}, {"role": "user", "content": text}],
+                    model=self.config.llm.effective_index_model,
+                    max_tokens=300,
+                )
+            except Exception as exc:
+                logger.warning("Could not retitle '%s' of %s: %s", node.title, tree.metadata.filename, exc)
+                continue
+            title = re.sub(r"\s+", " ", str(result.get("title", "") if isinstance(result, dict) else "")).strip()
+            title = PAGE_RANGE_TITLE_RE.sub("", title).strip(" -:")
+            summary = re.sub(r"\s+", " ", str(result.get("summary", ""))).strip() if isinstance(result, dict) else ""
+            if not title:
+                continue
+            node.title = title
+            if summary:
+                node.summary = summary
+            changed += 1
+        return changed
 
     def _enrich_node_summaries_llm(self, nodes: List[PageNode], pages: List[PageContent]) -> None:
         for node in nodes:

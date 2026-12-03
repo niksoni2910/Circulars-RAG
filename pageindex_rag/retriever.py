@@ -3,26 +3,36 @@
     Question
       -> library/agents.md            product (skipped when the question names it)
       -> library/<product>/agents.md  one or two topics
-      -> library/<product>/<topic>/agents.md   up to MAX_DOCS_TO_RETRIEVE circulars
+      -> library/<product>/<topic>/agents.md   one or two subtopics, for a split topic
+      -> the topic (or subtopic) guides         up to MAX_DOCS_TO_RETRIEVE circulars,
+         and the term index (term_index.py)     for circulars the guides did not show
       -> each circular's PageIndex tree        sections and page ranges
       -> the pages, for the grounded answer (answerer.py)
 
 Every choice is made by the LLM reading markdown or a tree outline; nothing is
 scored by keyword or vector. A circular named by number in the question ("OC 39")
-is looked up directly, like a call number in a card catalog.
+is looked up directly, like a call number in a card catalog. The term index is
+looked up with terms the LLM names, like the index at the back of a book. A yearly
+document (the RuPay insurance FAQs, for example) is read in the year the question
+names (catalog.link_series). Two copies of one circular are read once. A chosen circular brings the
+circulars linked to it by number (its addenda, or the circular it amends; see
+catalog.link_addenda), so a rule and its later change are read together.
 """
 
 import json
 import logging
-from typing import Any, Dict, List
+import re
+from typing import Any, Dict, List, Optional, Tuple
 
+from . import financial_year as fy
 from .answerer import ANSWER_SYSTEM_PROMPT, format_page_block
-from .catalog import PageIndexCatalog, citation_label, entry_circular_keys
+from .catalog import PageIndexCatalog, citation_label, entry_circular_keys, guide_label, has_own_number
 from .circular_ids import circular_keys
 from .config import PipelineConfig
-from .library import LibraryNavigator
+from .library import LibraryNavigator, one_line_summary, read_circulars
 from .llm_client import LLMClient
-from .models import DocumentTree, RetrievedNode, RetrievalResult
+from .models import CatalogEntry, DocumentTree, RetrievedNode, RetrievalResult
+from .term_index import TermIndex, load_term_index, tree_fingerprint
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +45,11 @@ STAGE2_REPLY_TOKENS = 400
 ANSWER_REPLY_TOKENS = 600
 # Chat template and prompt framing not counted in the texts passed to char_budget.
 PROMPT_OVERHEAD_TOKENS = 48
+# A chosen circular brings at most this many linked circulars (newest first), and
+# links add at most this many circulars beyond MAX_DOCS_TO_RETRIEVE in all.
+MAX_LINKED_PER_DOC = 2
+MAX_LINKED_EXTRA = 2
+MAX_RULE_LINKED_EXTRA = 4
 
 
 STAGE2_TREE_SEARCH_PROMPT = """You are performing PageIndex vectorless tree search inside an NPCI UPI or RuPay circular.
@@ -59,6 +74,14 @@ class VectorlessRetriever:
         self.catalog = catalog
         self.navigator = LibraryNavigator(config, llm_client, catalog.library_dir)
         self.llm = llm_client
+        self._term_index: Optional[TermIndex] = None
+
+    def term_index(self, entries: List[CatalogEntry]) -> TermIndex:
+        """The term index, kept in memory while no tree file changes."""
+        fingerprint = tree_fingerprint(self.catalog.trees_dir, (e.doc_id for e in entries))
+        if self._term_index is None or self._term_index.fingerprint != fingerprint:
+            self._term_index = load_term_index(self.catalog.output_dir, self.catalog.trees_dir, entries)
+        return self._term_index
 
     @property
     def llm(self) -> LLMClient:
@@ -74,7 +97,7 @@ class VectorlessRetriever:
         entries = self.catalog.load_catalog()
         if not entries:
             raise ValueError(
-                f"No indexed circulars found in {self.catalog.corpus_tree_path}. "
+                f"No indexed circulars found in {self.catalog.catalog_path}. "
                 "Run batch_index.py or pipeline.index_pdf() first."
             )
         entries_by_id = {entry.doc_id: entry for entry in entries}
@@ -84,19 +107,74 @@ class VectorlessRetriever:
         named_keys = circular_keys(query)
         named = [e.doc_id for e in entries if named_keys and named_keys & entry_circular_keys(e)][:max_docs]
         route = self.navigator.route(query)
-        chosen, circular_steps = self.navigator.choose_circulars(query, route, max_docs)
-        doc_ids = list(dict.fromkeys(named + chosen))[:max_docs]
+        index_terms = self.navigator.index_terms(query)
+        index_hits: Dict[str, Any] = {}
+
+        def index_listing(already: List[str], budget_chars: int) -> str:
+            products = set(route.products)
+            allowed = {e.doc_id for e in entries if not products or e.product in products} - set(already)
+            hits = self.term_index(entries).lookup(index_terms, allowed)
+            lines: List[str] = []
+            used = 0
+            for number, hit in enumerate(hits, start=1):
+                entry = entries_by_id[hit.doc_id]
+                found = "; ".join(f'"{title}"' for title in hit.sections[:3])
+                line = (f"{number}. {guide_label(entry) or entry.filename} | {entry.date or 'no date'} | "
+                        f"{one_line_summary(entry)[:240]} Index: {', '.join(hit.terms)} -> {found} "
+                        f"(`{entry.doc_id}`)")
+                if used + len(line) + 1 > budget_chars:
+                    break
+                lines.append(line)
+                used += len(line) + 1
+                index_hits[hit.doc_id] = hit
+            return "\n".join(lines)
+
+        chosen, circular_steps = self.navigator.choose_circulars(query, route, max_docs, index_listing)
+        doc_ids = drop_copies(list(dict.fromkeys(named + chosen)), entries_by_id)[:max_docs]
+        doc_ids, series_from = pick_series_year(doc_ids, entries_by_id, fy.named_in(query))
+        doc_ids, rule_linked_from = self.catalog.rule_registry.expand_verified(
+            doc_ids, limit=MAX_RULE_LINKED_EXTRA
+        )
+        doc_ids = [doc_id for doc_id in doc_ids if doc_id in entries_by_id]
+        rule_linked_from = {doc_id: origin for doc_id, origin in rule_linked_from.items()
+                            if doc_id in entries_by_id}
+        doc_ids, linked_from = add_linked(
+            doc_ids,
+            entries_by_id,
+            MAX_LINKED_PER_DOC,
+            max_docs + MAX_LINKED_EXTRA + MAX_RULE_LINKED_EXTRA,
+        )
+        from_index = {d for d in chosen if d in index_hits}
+
+        def name(doc_id: str) -> str:
+            entry = entries_by_id[doc_id]
+            return citation_label(entry) or entry.filename
+
+        def reason(doc_id: str) -> str:
+            if doc_id in rule_linked_from:
+                return f"verified rule relationship to {name(rule_linked_from[doc_id])}"
+            if doc_id in linked_from:
+                return f"linked by number to {name(linked_from[doc_id])}"
+            if doc_id in series_from:
+                return f"year named in the question, in place of {name(series_from[doc_id])}"
+            if doc_id in named:
+                return "named in the question"
+            if doc_id in from_index:
+                return f"term index: {', '.join(index_hits[doc_id].terms)}"
+            return "chosen from its topic guide"
+
         selected_docs = [
             {
                 "doc_id": doc_id,
                 "circular_number": entries_by_id[doc_id].circular_number if doc_id in entries_by_id else "",
-                "reason": "named in the question" if doc_id in named else "chosen from its topic guide",
+                "reason": reason(doc_id),
             }
             for doc_id in doc_ids
         ]
+        # The circulars the chosen topic (or subtopic) guides list.
         in_topics = {
-            entry.doc_id for entry in entries
-            if any(entry.product == product and topic in entry.topics for product, topic, _ in route.topics)
+            doc_id for product, _, folder in route.topics
+            for doc_id in read_circulars(self.navigator.topic_guide(product, folder)).values()
         }
 
         selections, stage2_trace = self._search_selected(query, selected_docs)
@@ -105,9 +183,21 @@ class VectorlessRetriever:
                 "products": route.products,
                 "topics": [f"{product}/{topic}" for product, topic, _ in route.topics],
                 "named_doc_ids": named,
-                "candidate_doc_ids": sorted(in_topics | set(named)),
+                "index_terms": index_terms,
+                "index_doc_ids": sorted(index_hits),
+                "series_doc_ids": sorted(series_from),
+                "linked_doc_ids": sorted(linked_from),
+                "verified_rule_doc_ids": sorted(rule_linked_from),
+                "candidate_doc_ids": sorted(in_topics | set(named) | set(index_hits)),
                 "steps": route.steps + circular_steps,
             },
+            "query_intent": {
+                "kind": "current_rule"
+                if re.search(r"\b(latest|currently|current|in force|applicable now|as of today|as of now)\b",
+                             query, re.IGNORECASE)
+                else "topic"
+            },
+            "rule_registry": self.catalog.rule_context(doc_ids),
             "stage2_tree_search": stage2_trace,
         }
 
@@ -247,6 +337,90 @@ class VectorlessRetriever:
             if isinstance(item, dict) and item.get("node_id")
         ]
         return valid_nodes[: self.config.retrieval.max_nodes_per_doc], thinking
+
+
+def drop_copies(doc_ids: List[str], entries_by_id: Dict[str, Any]) -> List[str]:
+    """doc_ids without second copies of one circular: the same product, number and
+    subject, indexed twice from two downloads (OC 234 of 2026-27 is listed twice on
+    the NPCI website). A copy would take a slot and a share of the answer step's pages."""
+    seen = set()
+    result = []
+    for doc_id in doc_ids:
+        entry = entries_by_id.get(doc_id)
+        key = None
+        if entry and has_own_number(entry.circular_number):
+            key = (entry.product, re.sub(r"\W+", "", entry.circular_number.lower()),
+                   re.sub(r"\W+", "", (entry.subject or "").lower()))
+        if key in seen:
+            continue
+        if key:
+            seen.add(key)
+        result.append(doc_id)
+    return result
+
+
+def pick_series_year(
+    doc_ids: List[str], entries_by_id: Dict[str, Any], years: set
+) -> Tuple[List[str], Dict[str, str]]:
+    """doc_ids with each yearly document replaced by the year the question names, and
+    which chosen document each replaces.
+
+    Two chosen years of one document become one, so the slot of the other is free.
+    When the question names no year, the choice is left as it is: the years of a
+    document hold nearly the same text, and the one chosen may be the one whose
+    PageIndex tree names the section asked about (an evaluation run that read the
+    newest year instead lost a benefit-table answer the older FAQ gave).
+    """
+    if not years:
+        return list(doc_ids), {}
+    result: List[str] = []
+    replaced: Dict[str, str] = {}
+    for doc_id in doc_ids:
+        entry = entries_by_id.get(doc_id)
+        target = doc_id
+        if entry and entry.series_doc_ids:
+            members = [doc_id] + [d for d in entry.series_doc_ids if d in entries_by_id]
+            in_year = [d for d in members if entries_by_id[d].financial_year in years]
+            target = doc_id if doc_id in in_year else (in_year[0] if in_year else doc_id)
+        if target in result:
+            continue
+        result.append(target)
+        if target != doc_id and target not in doc_ids:
+            replaced[target] = doc_id
+    return result, replaced
+
+
+def add_linked(
+    doc_ids: List[str], entries_by_id: Dict[str, Any], per_doc: int, limit: int
+) -> Tuple[List[str], Dict[str, str]]:
+    """doc_ids with each one's linked circulars placed right after it, and which
+    chosen circular brought each added one.
+
+    Each circular brings at most per_doc linked ones (they are stored newest first).
+    One already chosen further down moves up next to it. When the list grows past
+    limit, added circulars are dropped from the end; the chosen ones are kept.
+    """
+    result: List[str] = []
+    linked_from: Dict[str, str] = {}
+    for doc_id in doc_ids:
+        if doc_id not in result:
+            result.append(doc_id)
+        entry = entries_by_id.get(doc_id)
+        brought = 0
+        for linked in (entry.linked_doc_ids if entry else []):
+            if brought == per_doc:
+                break
+            if linked in result or linked not in entries_by_id:
+                continue
+            result.append(linked)
+            if linked not in doc_ids:
+                linked_from[linked] = doc_id
+            brought += 1
+    while len(result) > limit:
+        drop = next((d for d in reversed(result) if d in linked_from), result[-1])
+        result.remove(drop)
+        linked_from.pop(drop, None)
+    return result, linked_from
 
 
 def char_budget(context_tokens: int, *texts: str, reply_tokens: int) -> int:

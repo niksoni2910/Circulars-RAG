@@ -19,7 +19,10 @@ Guidelines:
 2. Always cite the page inline with the Circular field of its page header copied in full, and the Page Number, e.g. [NPCI/UPI/OC No. 192/2023-24, p. 1]. A document attached to a circular (an annexure or user manual) has its own page numbers, so cite it with its whole label, e.g. [Annexure C - Claim form 2019-20 (attached to NPCI/2019-20/RuPay/003), p. 3], never with the circular number alone.
 3. If an addendum or later circular modifies/supersedes an earlier circular in the context, explicitly highlight the latest effective rule and timeline.
 4. If the retrieved pages do not contain enough information to answer the question, state clearly what is missing instead of guessing.
-5. For tables, keep every value attached to its exact row label. Do not shift values between transaction, daily, and monthly limits. If OCR makes a mapping uncertain, state the uncertainty rather than guessing."""
+5. Treat the verified relationship registry as the only evidence for amendment, supersession, withdrawal, and current-version claims. A later date alone does not establish that a circular replaces an earlier rule.
+6. An `amends` relationship may affect only the recorded scope. Preserve the earlier requirement outside that scope; do not describe the whole circular as superseded unless the registry explicitly says `supersedes`.
+7. For questions asking what is current or applicable, if no verified status or relationship evidence is provided, state that current applicability could not be verified. You may still summarize the retrieved circular's stated requirement.
+8. For tables, keep every value attached to its exact row label. Do not shift values between transaction, daily, and monthly limits. If OCR makes a mapping uncertain, state the uncertainty rather than guessing."""
 
 
 # Start of the answer returned when the LLM could not produce one. The evaluation
@@ -95,9 +98,40 @@ class GroundedAnswerer:
         pages = list(retrieval.pages_context)
         while True:
             context_blocks = [format_page_block(page_item) for page_item in pages]
+            registry_context = retrieval.reasoning_trace.get("rule_registry", {})
+            registry_lines = ["Verified circular relationship registry:"]
+            for doc_id, status in registry_context.get("statuses", {}).items():
+                registry_lines.append(
+                    f"- {doc_id}: status={status.get('status')}; "
+                    f"verification={status.get('verification_status')}; "
+                    f"effective_date={status.get('effective_date') or 'not recorded'}; "
+                    f"evidence={status.get('evidence_source') or 'not recorded'} "
+                    f"{status.get('evidence_filename') or ''} "
+                    f"page={status.get('evidence_page') or 'not recorded'}"
+                )
+            for relation in registry_context.get("relationships", []):
+                registry_lines.append(
+                    f"- {relation.get('source_id')} {relation.get('relation_type')} "
+                    f"{relation.get('related_id')}; scope={relation.get('scope') or 'not specified'}; "
+                    f"verification={relation.get('verification_status')}; "
+                    f"effective_date={relation.get('effective_date') or 'not recorded'}; "
+                    f"evidence={relation.get('evidence_source') or 'not recorded'} "
+                    f"{relation.get('evidence_filename') or ''} "
+                    f"page={relation.get('evidence_page') or 'not recorded'}"
+                )
+            if registry_context.get("unverified_selected"):
+                registry_lines.append(
+                    "- No verified status or amendment relationship is recorded for: "
+                    + ", ".join(registry_context["unverified_selected"])
+                )
+            if retrieval.reasoning_trace.get("query_intent", {}).get("kind") == "current_rule":
+                registry_lines.append(
+                    "- This is a current-rule question. Do not infer current applicability from date order."
+                )
             user_prompt = (
                 f"Question: {query}\n\n"
                 f"Retrieved Circular Pages:\n\n" + "\n\n".join(context_blocks)
+                + "\n\n" + "\n".join(registry_lines)
             )
             try:
                 answer_text = self.llm.chat(

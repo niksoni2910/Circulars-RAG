@@ -147,7 +147,8 @@ def test_entries_without_a_number_are_listed_by_file_name(tmp_path: Path):
     catalog = PageIndexCatalog(tmp_path / "pageindex")
     catalog.save_catalog([CatalogEntry(doc_id="claim", filename="Claim form.pdf", product="rupay",
                                        circular_number="N/A", subject="Claim form for insurance")])
-    topic = catalog.library_dir / "rupay" / "rupay-insurance-cardholder-benefits" / "agents.md"
+    topic = (catalog.library_dir / "rupay" / "rupay-insurance-cardholder-benefits"
+             / "insurance-claim-and-declaration-forms-annexures-c-and-d" / "agents.md")
     assert "1. Claim form.pdf | no date | Claim form for insurance (`claim`)" in topic.read_text(encoding="utf-8")
 
 

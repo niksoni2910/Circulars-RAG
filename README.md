@@ -43,7 +43,7 @@ Indexing (batch_index.py), detailed in "How Indexing Works" below:
   PDF -> PyMuPDF page extraction (Tesseract OCR for scanned pages)
       -> circular metadata + PageIndex tree (JSON per circular)
       -> placed in one or two topics by the LLM reading its product's agents.md
-      -> outputs/pageindex/corpus_tree.json (product -> topic -> financial year)
+      -> outputs/pageindex/catalog.json (one entry per circular)
       -> outputs/pageindex/library/**/agents.md (one guide per folder)
 
 Querying (query.py / pipeline.py):
@@ -54,12 +54,19 @@ Querying (query.py / pipeline.py):
   root guide and picks one or both.
     │
     ▼  2. Topic: library/<product>/agents.md
-  The LLM reads the product's numbered topics and picks up to two.
+  The LLM reads the product's numbered topics and picks up to two. A topic
+  split into subtopics (RuPay insurance, UPI reconciliation) is one more step:
+  the LLM reads its subtopics and picks up to two.
     │
-    ▼  3. Circulars: library/<product>/<topic>/agents.md
+    ▼  3. Circulars: library/<product>/<topic>[/<subtopic>]/agents.md, and the term index
   The LLM reads each topic's numbered circular list (in parts when long) and
-  picks up to MAX_DOCS_TO_RETRIEVE. A circular named by number in the question
-  ("OC 39") is taken directly, before these.
+  picks up to MAX_DOCS_TO_RETRIEVE. It also names terms to look up in the term
+  index (section titles and summaries of every circular), and picks from the
+  circulars found there that it has not chosen. A circular named by number in
+  the question ("OC 39") is taken directly, before these. A yearly document is
+  read in the year the question names, else its newest year. Each chosen
+  circular brings up to two circulars linked to it by number: its addenda, or
+  the circular it amends.
     │
     ▼  4. Sections: each circular's PageIndex tree
   The LLM reads the tree (titles, page ranges, summaries; no page text) and
@@ -70,9 +77,9 @@ Querying (query.py / pipeline.py):
   citations.
 ```
 
-A question costs about 2 + (number of topic-guide parts) + (number of circulars)
-+ 1 LLM calls; with gemma4:e4b each guide or tree read takes about half a
-second. Every prompt is sized to fit the model's context window
+A question costs about 2 + (subtopic steps) + (number of topic-guide parts) + 2
+(term index) + (number of circulars) + 1 LLM calls; with gemma4:e4b each guide
+or tree read takes about half a second. Every prompt is sized to fit the model's context window
 (`LLM_CONTEXT_TOKENS`; 8192 is recommended, see
 [Choosing the context size](#choosing-the-context-size)): a guide drops its
 example lines before anything else, a long topic guide is read in parts, a
@@ -101,11 +108,87 @@ through the whole file:
 The LLM answers with the numbers of the circulars to read, best first, and is
 told to take an addendum together with the circular it updates and to prefer
 the financial year a question names. A guide too long for one prompt is sent in
-parts (at 8192 tokens every guide fits in one today; the largest, RuPay
-insurance with 62 circulars, is about 20,000 characters), each with the guide's
-heading and routing rules; when the parts together yield more than
-`MAX_DOCS_TO_RETRIEVE`, one more call chooses among those. If no topic or
-circular is chosen, nothing is retrieved and the answer says so.
+parts, each with the guide's heading and routing rules; when the parts together
+yield more than `MAX_DOCS_TO_RETRIEVE`, one more call chooses among those. If no
+topic or circular is chosen, nothing is retrieved and the answer says so.
+
+**Subtopics.** The two longest topic guides, RuPay insurance (about 31,000
+characters) and UPI reconciliation (about 26,000), had to be read in two parts.
+They are split into subtopics (`SUBTOPIC_KEYWORDS` in `topics.py`), one more
+level of guides:
+
+- RuPay insurance & cardholder benefits: insurance program circulars; claims
+  process (Annexure A); FAQs and benefit tables (Annexure B); claim and
+  declaration forms (Annexures C and D); lounge access and other card benefits.
+- UPI reconciliation & disputes: chargebacks, dispute rules and arbitration;
+  complaints and UDIR (UPI Help); reconciliation, declines and deemed
+  transactions; refunds, returns and reversals; penalties and compliance.
+
+Each also has an "Other ..." subtopic for circulars that fit none of these. The
+topic's guide lists its subtopics like a product guide lists topics, and each
+subtopic's guide lists its circulars. Circulars are placed in subtopics the way
+they are placed in topics: by the LLM reading the topic's guide
+(`--place-subtopics`, and for each new circular as it is indexed), with keyword
+lists as the fallback.
+
+**The term index.** A topic guide shows a circular by its subject and
+description, but a question often asks about a detail only one section names.
+OC 57's subject is "Changes in PSP & Customer communication to prevent
+fraudulent transactions"; its section "Account Number Masking Protocol" is what
+"How many digits of the account number may UPI apps display?" needs, and the
+question went to the limits topic, where OC 57 is not listed.
+
+The term index (`term_index.py`, saved as `outputs/pageindex/term_index.json`)
+is like the index at the back of a book. It holds the words of every circular's
+subject and description and of each section's title and summary, stemmed
+lightly ("masking", "masked" and "mask" meet). It is rebuilt from the tree
+files, in about 0.1 s, whenever one of them changes. For each question the LLM
+names two to five terms a circular would use ("account number masking"). A
+section matches a term when it holds every word of it. A term found in more
+than 12 circulars is too general to point anywhere and is skipped. Up to six
+circulars found this way, of the question's product and not yet chosen, are
+listed to the LLM in the topic guides' line format, with the section titles
+that matched, and it picks from them as from one more guide part.
+`--show-trace` marks those "term index: ...".
+
+**Yearly documents are read in the year asked about.** NPCI reissues some
+documents every financial year with nearly the same text: the RuPay insurance
+program circulars and Annexures A to D (claims process, FAQs, claim form,
+declaration form) for each card variant, and the self-attestation circulars.
+The catalog links the years of one document as a series (`link_series` in
+`catalog.py`, no LLM calls). Two documents are one series when both name a year
+in their subject or file name, they are of one product and different years,
+neither is an addendum, and their title words mostly agree, naming the same
+annexure letter and card variant. The current catalog has 60 documents in a
+series.
+
+At retrieval, a chosen document of a series is replaced by the year the
+question names ("in FY 2025-26"), or by the newest year when it names none. Two
+chosen years of one document become one, which frees the other's slot. The
+older years are still read when a question names their year.
+
+**Addenda are read with the circular they amend.** The catalog links circulars
+by number (`link_addenda` in `catalog.py`, recomputed on every save, no LLM
+calls):
+
+- A circular and its lettered addenda: OC 94 and OC 94A; OC 184, 184A and
+  184B. Addenda of a circular that is not indexed are linked to each other (OC
+  141B and OC 141D).
+- A circular whose subject names another's number: "Extension to UPI circular
+  OC No. 60", "Compliance to Circular 15B and 32".
+
+Two circulars with the same number and no letter are not linked (OC 97 is both
+an IMPS-and-UPI circular and a UPI one), nor is a lettered circular whose
+subject neither says it amends something, names the number, nor shares a
+distinctive word with the others (OC 39A of 2025-26, on deemed approval, is not
+an addendum of OC 39 of 2017-18). RuPay numbers restart each financial year,
+so RuPay circulars are linked only within one year. The current catalog has 72
+linked pairs among 82 circulars.
+
+At retrieval, each chosen circular brings up to two of its linked circulars,
+newest first, placed right after it so their pages reach the answer step
+early; links add at most two circulars beyond `MAX_DOCS_TO_RETRIEVE`.
+`--show-trace` marks them "linked by number to ...".
 
 **Circular numbers** in a question are matched as whole keys
 (`circular_ids.py`): "OC 39", "OC-39", "OC039" and "Circular No. 39" are all
@@ -137,7 +220,7 @@ flowchart TD
         D -- "no" --> F["use the text layer"]
         E --> G["page texts, 1-based"]
         F --> G
-        G --> H["Metadata from page 1:<br/>circular number, date, subject,<br/>referenced circulars, product"]
+        G --> H["Metadata from page 1:<br/>circular number, date, subject,<br/>product"]
     end
 
     H --> I{"How is the<br/>section tree built?"}
@@ -164,8 +247,8 @@ flowchart TD
 
     subgraph SAVE ["4. Finish and save"]
         Q --> R[("trees/&lt;doc_id&gt;_tree.json<br/>metadata + sections + page text")]
-        Q --> S["catalog entry: financial year;<br/>topics chosen from the agents.md guides<br/>(keyword lists when no LLM);<br/>links to related circulars<br/>by referenced number"]
-        S --> T[("corpus_tree.json<br/>product → topic → financial year → circular")]
+        Q --> S["catalog entry: financial year;<br/>topics chosen from the agents.md guides<br/>(keyword lists when no LLM)"]
+        S --> T[("catalog.json<br/>one entry per circular")]
         S --> U[("library/**/agents.md<br/>one routing guide per folder")]
     end
 ```
@@ -252,43 +335,54 @@ any pages their own children do not cover, so tree search can still point at a
 single page of a long annexure. Sections still without a summary get the
 start of their page text.
 
+A section split off by page count is titled only by its range, such as
+"RuPay Insurance Program FAQs - Annexure B (pp. 8-12)", and its summary is the
+first lines of its text, so tree search cannot tell that it holds the benefit
+table. One more LLM call per such section reads its pages and writes a title
+and summary naming what they contain: the tables and what their rows list,
+limits, percentages, dates, codes and forms (`retitle_page_ranges` in
+`tree_indexer.py`). For trees built before this step,
+`python batch_index.py --retitle-sections` does the same; it rewrites only the
+tree files. The 366 indexed circulars had 108 such sections in 31 circulars.
+
 **4. Finish and save** (`catalog.py`). Nodes are numbered (`0001`, `0001.1`,
 ...) and the tree is written to `trees/<doc_id>_tree.json` with the full text
 of every page. A newly built circular is then **placed in topics by reading
 the library's guides** (see [The agents.md library](#the-agentsmd-library)):
-one LLM call reads its product's `agents.md` and chooses up to two topics. With
-`--no-llm`, or when the call gives no valid topic, the keyword lists in
-`topics.py` decide. Its catalog entry also gets a link to
-any circular it refers to whose number matches exactly one catalog entry.
-`corpus_tree.json` groups all entries by product, then topic, then financial
-year, newest first:
+one LLM call reads its product's `agents.md` and chooses up to two topics. For
+a topic split into subtopics, one more call reads the topic's guide and chooses
+up to two subtopics. With `--no-llm`, or when a call gives no valid choice, the
+keyword lists in `topics.py` decide.
 
-```
-corpus_tree.json
-├── product_group  "UPI circulars"
-│   ├── topic_group  "Mandate & recurring payments"
-│   │   ├── financial_year_group  "Circulars of FY 2025-26 (April 2025 to March 2026)"
-│   │   │   └── document  OC 151A: Enhancement of Limits for UPI AutoPay
-│   │   └── ...
-│   ├── topic_group  "Authentication & security"
-│   │   └── financial_year_group  "Circulars of FY 2025-26 (April 2025 to March 2026)"
-│   │       └── document  OC 226: Introduction of Additional Authentication methods in UPI
-│   ├── topic_group  "Limits & transaction categories"
-│   │   └── financial_year_group  "Circulars of FY 2025-26 ..."
-│   │       └── document  OC 226: Introduction of Additional Authentication methods in UPI
-│   └── ...
-└── product_group  "RuPay circulars"
-    └── ...
+`catalog.json` holds one entry per circular, newest financial year first: its
+doc_id, file name, product, circular number, date, financial year, subject,
+description, topics and subtopics (and which of them the LLM placed), page
+count, the circulars linked to it by number and the other years of a yearly
+document (see
+[Choosing circulars from a topic guide](#choosing-circulars-from-a-topic-guide))
+and, for a PDF from a zip download, the circular it is attached to:
+
+```json
+{"schema_version": 11,
+ "circulars": [
+   {"doc_id": "UPI_OC_226_...", "product": "upi", "circular_number": "NPCI/UPI/OC No. 226/2025-26",
+    "financial_year": "FY 2025-26", "subject": "Introduction of Additional Authentication methods in UPI",
+    "topics": ["Authentication & security", "Limits & transaction categories"], ...},
+   ...]}
 ```
 
-A circular with several topics appears under each of them, as OC 226 does
-above. Catalogs written before this grouping are regrouped the first time they
-are read, from the metadata already stored (no LLM calls), and the guides are
-written from it.
+It is the one record of what is indexed: the guides, placement, citations,
+named-circular lookup and sync all read it. The grouping by product, topic and
+financial year is not stored there; it is the folder layout of the library
+below. An index written by an earlier version (`corpus_tree.json`, which
+grouped the same entries into a tree and repeated a circular under each of its
+topics) is read the first time `catalog.json` is missing and saved as
+`catalog.json`, with no LLM calls. `corpus_tree.json` is left on disk and can
+be deleted afterwards.
 
 ### The agents.md library
 
-Every time the catalog is saved, the same hierarchy is written as folders under
+Every time the catalog is saved, its circulars are written as folders under
 `outputs/pageindex/library/`, each with an `agents.md` guide that says where to
 go next:
 
@@ -299,6 +393,11 @@ library/
 │   ├── agents.md                          # UPI's topics, numbered; rules for choosing one
 │   ├── mandate-recurring-payments/
 │   │   └── agents.md                      # its circulars by financial year, numbered; rules for choosing
+│   ├── reconciliation-disputes/           # a topic split into subtopics
+│   │   ├── agents.md                      # its subtopics, numbered
+│   │   ├── complaints-and-udir-upi-help/
+│   │   │   └── agents.md                  # the subtopic's circulars by financial year
+│   │   └── ...
 │   └── ...
 └── rupay/
     └── ...
@@ -347,7 +446,7 @@ indexed with no LLM) keeps its keyword topics from `topics.py`. All 366
 circulars in the current index are placed. To place every circular again by
 reading the guides (one LLM call each, about 0.5 s with
 gemma4:e4b), run `python batch_index.py --place-topics`; it saves the previous
-catalog as `corpus_tree.json.bak` first.
+catalog as `catalog.json.bak` first.
 
 Placing again only adds topics: a circular keeps the topics it has and gains any
 new ones the model picks. A changed guide makes the model reconsider every
@@ -476,7 +575,7 @@ withdrawn ones are removed from the catalog (their tree files stay on disk;
 older filename are reused when the page text matches, so renamed files cost no
 LLM calls. Zip downloads are unpacked and each PDF inside is indexed (see
 [How Indexing Works](#how-indexing-works)). Before changing the catalog, it
-saves a copy as `corpus_tree.json.bak`.
+saves a copy as `catalog.json.bak`.
 
 Other ways to run it:
 
@@ -500,7 +599,9 @@ python batch_index.py --no-llm
 | `--include-withdrawn` | Sync mode: keep withdrawn circulars searchable |
 | `--records IDS` | Sync mode: index only these manifest ids, e.g. `3785,666` (withdrawn circulars are still removed) |
 | `--place-topics` | Place every indexed circular in topics by reading the `agents.md` guides, then exit; topics are added, never removed |
-| `--fresh-topics` | With `--place-topics`: replace each circular's topics instead of adding to them |
+| `--place-subtopics` | Place every circular of a topic split into subtopics in subtopics by reading the topic's `agents.md`, then exit; subtopics are added, never removed |
+| `--fresh-topics` | With `--place-topics` or `--place-subtopics`: replace each circular's topics or subtopics instead of adding to them |
+| `--retitle-sections` | Give each section titled only by its page range a title and summary from its pages (one LLM call each), then exit |
 | `--verbose` | Print debug logs |
 
 ### 5. Ask questions
@@ -577,16 +678,18 @@ All settings are read from `.env` or from environment variables.
 
 ```
 outputs/pageindex/
-├── corpus_tree.json        # catalog of every indexed circular: product, topic, financial year
-├── corpus_tree.json.bak    # copy saved before the last sync changed the catalog
+├── catalog.json            # one entry per indexed circular: number, date, financial year, topics, ...
+├── catalog.json.bak        # copy saved before the last sync or --place-topics changed the catalog
+├── rule_registry.json      # explicit statuses and evidence-backed amendment/supersession edges
+├── term_index.json         # words of section titles and summaries -> sections; rebuilt when a tree changes
 ├── unpacked/               # PDFs taken from zip downloads, one folder per zip
-├── library/                # agents.md routing guides: product, then topic folders
+├── library/                # agents.md routing guides: product, then topic (and subtopic) folders
 └── trees/
     └── <doc_id>_tree.json  # one PageIndex tree per circular
 ```
 
 Each tree file holds the circular's metadata (number, date, financial year,
-subject, product, referenced circulars, description, and the zip download it
+subject, product, description, and the zip download it
 came from, if any), its section tree, and the text of every
 page. This is the first section node of the OC 242 tree:
 
@@ -604,6 +707,40 @@ page. This is the first section node of the OC 242 tree:
 `start_index` and `end_index` are 1-based physical PDF page numbers, which is
 what citations refer to.
 
+### Recording a verified relationship
+
+`batch_index.py` mirrors the manifest's `current`, `consolidated`, and
+`withdrawn` categories into registry statuses, with the manifest row as their
+source. It does not create amendment edges. Add a relationship only after
+checking its evidence page. Use catalog `doc_id` values, and distinguish a
+scoped amendment from complete supersession:
+
+```python
+from pathlib import Path
+from pageindex_rag.rule_registry import RuleRegistry
+
+registry = RuleRegistry(Path("outputs/pageindex/rule_registry.json"))
+registry.upsert_relationship(
+  source_id="DOC_ID_OF_LATER_CIRCULAR",
+  relation_type="amends",  # or "supersedes", "withdraws", etc.
+  related_id="DOC_ID_OF_EARLIER_CIRCULAR",
+  effective_date="YYYY-MM-DD",
+  scope="Describe the specific requirement affected",
+  verification_status="verified",
+  evidence_source="The later circular's directive",
+  evidence_filename="later-circular.pdf",
+  evidence_page=1,
+  evidence_summary="Quote or summarize the statement establishing the relationship.",
+)
+```
+
+Verified relationships are followed during retrieval and included with their
+scope and evidence in the answer prompt. `amends` does not mean the whole earlier
+circular is superseded; use `supersedes` only when the evidence explicitly says
+so. Records marked `unverified` or `provisional` are shown as uncertain context
+but do not expand retrieval. The registry does not infer a replacement from
+dates, filenames, or the manifest's current/withdrawn category.
+
 ## Project Layout
 
 ```
@@ -616,10 +753,12 @@ pageindex_rag/
 ├── config.py                # .env loading and defaults
 ├── pdf_extractor.py         # page text extraction and OCR
 ├── tree_indexer.py          # PageIndex tree building
-├── catalog.py               # corpus tree and catalog entries
+├── catalog.py               # catalog.json and the per-circular tree files
+├── rule_registry.py         # explicit circular status and relationship graph
 ├── circular_ids.py          # circular numbers as exact keys ("OC-39" = "OC039" = "39")
-├── topics.py                # UPI and RuPay topic lists
+├── topics.py                # UPI and RuPay topic and subtopic lists
 ├── library.py               # agents.md guides: writing, placing circulars, navigating
+├── term_index.py            # term index of section titles and summaries
 ├── financial_year.py        # financial year of a circular and of a question
 ├── manifest_sync.py         # sync plan from circulars/manifest.csv
 ├── archives.py              # PDFs from zip downloads
@@ -703,7 +842,7 @@ failed. That stage is where to look first.
   wordings. Matching ignores case, commas in numbers, ordinal suffixes
   ("1st"), and "₹" vs "Rs", and matches whole words only, so `10000` does not
   match `210000`.
-- `doc_id` is the circular's id in `corpus_tree.json`; page numbers are
+- `doc_id` is the circular's id in `catalog.json`; page numbers are
   physical PDF pages.
 - Set `reviewed` to `true` once someone has checked the question against the
   PDF. The current questions were drafted from the indexed page text and are
@@ -721,24 +860,26 @@ The 52 questions with gemma4:e4b at an 8192-token context, December 2026. All
 366 circulars are placed in topics by the LLM. Columns, newest first:
 
 - **Current**: default routing rules in the guides, placement that only adds
-  topics, and summary lines of up to 420 characters in the topic guides.
+  topics, summary lines of up to 420 characters in the topic guides, and
+  addenda read with the circular they amend.
+- **No links**: the same, without the addendum links.
 - **Rules only**: the rules, after placing every circular again from scratch,
   with 170-character summary lines.
 - **No rules**: the library as first built.
 - **BM25, two stages** and **BM25, single stage**: earlier designs with a BM25
   shortlist over the page text, since removed.
 
-| Measure | Current | Rules only | No rules | BM25, two stages | BM25, single stage |
-| --- | --- | --- | --- | --- | --- |
-| Chosen topics hold a source | 51/52 | 48/52 | 45/52 | (no topics) | (no topics) |
-| Chosen circulars include a source | 50/52 | 42/52 | 38/52 | 50/52 | 47/52 |
-| Sections reached an expected page | 46/52 | 38/52 | 35/52 | 46/52 | 42/52 |
-| Expected page reached the answer step | 45/52 | 38/52 | 34/52 | 47/52 | 43/52 |
-| Correct answers | **49/52** | 42/52 | 38/52 | **51/52** | 48/52 |
-| Cites an expected circular and page | 45/52 | 38/52 | 34/52 | 47/52 | 43/52 |
-| Chosen circulars MRR / Recall@5 / Precision@5 | 0.846 / 0.962 / 0.570 | 0.707 / 0.808 / 0.530 | 0.625 / 0.731 / 0.497 | 0.905 / 0.962 / 0.510 | 0.894 / 0.904 / 0.809 |
-| Citation precision / coverage | 0.397 / 0.806 | 0.393 / 0.683 | 0.338 / 0.619 | 0.415 / 0.840 | 0.663 / 0.740 |
-| Seconds per question, mean / median / max | 4.4 / 4.2 / 12.0 | 3.5 | 3.3 | 3.9 / 3.5 / 20.2 | 2.5 / 2.0 / 7.2 |
+| Measure | Current | No links | Rules only | No rules | BM25, two stages | BM25, single stage |
+| --- | --- | --- | --- | --- | --- | --- |
+| Chosen topics hold a source | 51/52 | 51/52 | 48/52 | 45/52 | (no topics) | (no topics) |
+| Chosen circulars include a source | 50/52 | 50/52 | 42/52 | 38/52 | 50/52 | 47/52 |
+| Sections reached an expected page | 46/52 | 46/52 | 38/52 | 35/52 | 46/52 | 42/52 |
+| Expected page reached the answer step | 46/52 | 45/52 | 38/52 | 34/52 | 47/52 | 43/52 |
+| Correct answers | **50/52** | 49/52 | 42/52 | 38/52 | **51/52** | 48/52 |
+| Cites an expected circular and page | 46/52 | 45/52 | 38/52 | 34/52 | 47/52 | 43/52 |
+| Chosen circulars MRR / Recall@5 / Precision@5 | 0.846 / 0.962 / 0.549 | 0.846 / 0.962 / 0.570 | 0.707 / 0.808 / 0.530 | 0.625 / 0.731 / 0.497 | 0.905 / 0.962 / 0.510 | 0.894 / 0.904 / 0.809 |
+| Citation precision / coverage | 0.388 / 0.832 | 0.397 / 0.806 | 0.393 / 0.683 | 0.338 / 0.619 | 0.415 / 0.840 | 0.663 / 0.740 |
+| Seconds per question, mean / median / max | 4.5 / 4.4 / 9.2 | 4.4 / 4.2 / 12.0 | 3.5 | 3.3 | 3.9 / 3.5 / 20.2 | 2.5 / 2.0 / 7.2 |
 
 A first version of the navigation, with keyword topics and the BM25 shortlist
 inside each topic, gave 40/52 correct answers.
@@ -760,20 +901,24 @@ inside each topic, gave 40/52 correct answers.
   digital gold MCC, collect-request date, corporate disbursement cap, SDK data
   storage and URCS ISD questions. The cost is time: the RuPay insurance and UPI
   reconciliation guides no longer fit one prompt and are read in two parts.
+- **Addendum links.** For the secondary UPI ID question the topic guide chose
+  OC 94A first and OC 94 fourth, and OC 94's page did not fit the answer step.
+  The link now places OC 94 right after 94A, and the answer is correct. No
+  other answer changed.
 
 On the 45 questions the rules were not written for, correct answers went from
-38 (no rules) to 36 (rules only) to 42 (current).
+38 (no rules) to 36 (rules only) to 42 (no links) to 43 (current).
 
-**The 3 wrong answers:**
+**The 2 wrong answers:**
 
 - **Account-number masking.** The question went to "Limits & transaction
   categories" only; its circular (OC 57, "Changes in PSP & Customer
   communication to prevent fraudulent transactions") is under authentication,
   onboarding and branding. The subject does not mention masking.
-- **Secondary UPI ID** and **RGCS spec version for BIN files 91/92.** The
-  right circular was chosen and tree search reached the expected page, but it
-  did not fit the answer step: other chosen circulars' pages came first and
-  used the context (see the page limit under Limitations).
+- **RGCS spec version for BIN files 91/92.** The right circular was chosen and
+  tree search reached the expected page, but it did not fit the answer step:
+  other chosen circulars' pages came first and used the context (see the page
+  limit under Limitations).
 
 ### Choosing the context size
 
@@ -783,18 +928,28 @@ both 8192 and 16384, with the same speed (about 3.5 s mean). The model used
 394, 542 and 559 MB. 8192 is the recommended setting: at 4096 only about three
 pages fit the answer step, and one question that needs pages 8 and 20 of one
 circular was missed. Use 16384 if you raise `MAX_TOTAL_PAGES_IN_CONTEXT` or ask
-questions whose answers span many pages. Every topic guide fits in one prompt
-at 8192.
+questions whose answers span many pages.
 
 ## Limitations
 
-- **A wrong turn early cannot be undone.** If the LLM picks the wrong topic,
-  the right circular is never seen; nothing scores the whole catalog as a
-  backstop. Topic placement and routing rules in the guides are where to fix
+- **A wrong turn early is only partly recoverable.** If the LLM picks the wrong
+  topic, the right circular is seen only if the term index finds it, which
+  needs a term the LLM names to appear in one of its section titles or
+  summaries. Topic placement and routing rules in the guides are where to fix
   this (see [The agents.md library](#the-agentsmd-library)).
-- **Superseded rules are not detected automatically.** An addendum and the
-  circular it updates are listed next to each other in a topic guide and the
-  model is asked to read both, but nothing records which rule replaced which.
+- **Amendment and supersession edges must be verified and entered explicitly.**
+  The registry stores directed `amends`, `supersedes`, `withdraws`, and inverse
+  relationships with scope, effective date, and evidence. Verified links bring
+  related circulars into retrieval and are shown during answer synthesis. The
+  manifest-derived status list is maintained automatically; relationship edges
+  remain empty until their circular text is reviewed. Date order, filename
+  similarity, and heuristic addendum links do not prove that one rule replaces
+  another.
+- **Subtopics are defined by hand** in `topics.py`, for the two topics whose
+  guides were too long for one prompt. The next longest, about 20,000
+  characters each (RuPay card products, UPI limits, UPI merchant acceptance),
+  will need the same once they outgrow one prompt; add them to
+  `SUBTOPIC_KEYWORDS` and run `--place-subtopics`.
 - **Citations list every page given to the model**, not only the pages the
   answer relied on.
 - **Tables are read as plain page text.** Limits and fees inside tables,

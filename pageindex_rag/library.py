@@ -5,6 +5,10 @@
       upi/agents.md                 which topic folder to go into
       upi/<topic>/agents.md         the topic's circulars by financial year, numbered,
                                     each with a one-line summary
+      upi/<topic>/<subtopic>/agents.md
+                                    for a topic split into subtopics (topics.SUBTOPIC_KEYWORDS):
+                                    the topic's guide lists its subtopics, and each
+                                    subtopic's guide lists its circulars
 
 Each circular's PageIndex tree (trees/<doc_id>_tree.json) is the next level down:
 its sections and page ranges, then the pages themselves.
@@ -30,7 +34,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 from . import financial_year as fy
 from .models import CatalogEntry
-from .topics import RUPAY_TOPIC_KEYWORDS, TOPIC_KEYWORDS, UPI_TOPIC_KEYWORDS
+from .topics import RUPAY_TOPIC_KEYWORDS, SUBTOPIC_KEYWORDS, TOPIC_KEYWORDS, UPI_TOPIC_KEYWORDS, topic_subtopics
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +72,7 @@ DEFAULT_PRODUCT_RULES = {
 # At most this many folders are chosen at each step.
 MAX_PRODUCTS = 2
 MAX_TOPICS = 2
+MAX_SUBTOPICS = 2
 NAVIGATION_REPLY_TOKENS = 150
 RECENT_PER_TOPIC = 3
 # Characters of the summary line of each circular in a topic guide: its subject and
@@ -326,26 +331,64 @@ def _write_product(folder: Path, product: str, docs: List[CatalogEntry], label) 
         topic_docs = by_topic[topic]
         terms = TOPIC_KEYWORDS.get(topic, ())
         covers = ", ".join(terms) if terms else "circulars that match no other topic"
-        recent = "; ".join(
-            f"{label(e) or e.filename} {_clip(e.subject or e.filename, 70)}"
-            for e in _newest_first(topic_docs)[:RECENT_PER_TOPIC]
-        )
-        lines += [
-            f"### {number}. [{topic}]({topic_slug(topic)}/{GUIDE_NAME})",
-            f"{len(topic_docs)} circulars, {_year_span(topic_docs)}.",
-            f"Covers: {covers}.",
-            f"Recent: {recent}.",
-            "",
-        ]
-        _write_topic(folder / topic_slug(topic), title, topic, topic_docs, label)
+        lines += _choice_lines(number, topic, topic_slug(topic), topic_docs, covers, label)
+        if topic_subtopics(topic):
+            _write_split_topic(folder / topic_slug(topic), title, topic, topic_docs, label)
+        else:
+            _write_topic(folder / topic_slug(topic), f"{title} > {topic}", topic_docs, label, terms)
     _write(guide, "\n".join(lines).rstrip() + "\n")
 
 
-def _write_topic(folder: Path, product_title: str, topic: str, docs: List[CatalogEntry], label) -> None:
+def _choice_lines(number: int, name: str, slug: str, docs: List[CatalogEntry], covers: str, label) -> List[str]:
+    """A numbered sub-folder in a product guide or a split topic's guide."""
+    recent = "; ".join(
+        f"{label(e) or e.filename} {_clip(e.subject or e.filename, 70)}"
+        for e in _newest_first(docs)[:RECENT_PER_TOPIC]
+    )
+    return [
+        f"### {number}. [{name}]({slug}/{GUIDE_NAME})",
+        f"{len(docs)} circulars, {_year_span(docs)}.",
+        f"Covers: {covers}.",
+        f"Recent: {recent}.",
+        "",
+    ]
+
+
+def _write_split_topic(folder: Path, product_title: str, topic: str, docs: List[CatalogEntry], label) -> None:
+    """A topic too long for one prompt: its guide lists subtopic folders
+    (topics.SUBTOPIC_KEYWORDS), and each subtopic's guide lists its circulars."""
     guide = folder / GUIDE_NAME
     terms = TOPIC_KEYWORDS.get(topic, ())
     lines = [
         f"# {product_title} > {topic}",
+        GENERATED_NOTE,
+        "",
+        f"{len(docs)} circulars in subtopics, {_year_span(docs)}. "
+        + (f"Covers: {', '.join(terms)}. " if terms else "")
+        + "A circular can be in more than one subtopic. Choose the subtopic folder(s) that hold "
+        "the circular for the question.",
+        "",
+        _rules_section(guide),
+        "## Subtopics",
+        "",
+    ]
+    number = 0
+    for subtopic, keywords in SUBTOPIC_KEYWORDS[topic].items():
+        sub_docs = [e for e in docs if subtopic in e.subtopics]
+        if not sub_docs:
+            continue
+        number += 1
+        covers = ", ".join(keywords) if keywords else "circulars of this topic that match no other subtopic"
+        lines += _choice_lines(number, subtopic, topic_slug(subtopic), sub_docs, covers, label)
+        _write_topic(folder / topic_slug(subtopic), f"{product_title} > {topic} > {subtopic}", sub_docs, label,
+                     keywords)
+    _write(guide, "\n".join(lines).rstrip() + "\n")
+
+
+def _write_topic(folder: Path, heading: str, docs: List[CatalogEntry], label, terms) -> None:
+    guide = folder / GUIDE_NAME
+    lines = [
+        f"# {heading}",
         GENERATED_NOTE,
         "",
         f"{len(docs)} circulars, {_year_span(docs)}. "
@@ -394,6 +437,17 @@ Choose at most {max_choices}. Choose none if no circular fits.
 
 Return ONLY valid JSON, for example:
 {{"choices": [12, 3], "reason": "Brief reason"}}"""
+
+INDEX_TERMS_PROMPT = """You look up a user question in the back-of-book index of NPCI UPI and RuPay circulars.
+The index lists the words of every circular's section titles and section summaries.
+Give 2 to 5 terms to look up: the specific things the question asks about, written as a circular
+would name them (for example "account number masking", "lounge access", "chargeback TAT"). When
+the question words a thing informally, add the term a circular would use for it. Leave out words
+that fit any circular, such as UPI, RuPay, NPCI, circular, bank or transaction.
+
+Return ONLY valid JSON, for example:
+{"terms": ["account number masking", "display of account number"]}"""
+MAX_INDEX_TERMS = 5
 
 _QUESTION_TASK = "Choose the sub-folder(s) most likely to hold the circular that answers the user question."
 _PLACE_TASK = "Choose the sub-folder(s) this new circular belongs in."
@@ -487,16 +541,33 @@ class LibraryNavigator:
             picked, reason = self.choose(guide, subject, _QUESTION_TASK, MAX_TOPICS)
             route.steps.append({"guide": f"{product}/{GUIDE_NAME}", "chosen": [t for t, _ in picked],
                                 "reason": reason})
-            route.topics += [(product, topic, folder) for topic, folder in picked]
+            for topic, folder in picked:
+                topic_guide = self.topic_guide(product, folder)
+                if not read_choices(topic_guide):
+                    route.topics.append((product, topic, folder))
+                    continue
+                # A split topic: one more level, its subtopics.
+                subs, reason = self.choose(topic_guide, subject, _QUESTION_TASK, MAX_SUBTOPICS)
+                route.steps.append({"guide": f"{product}/{folder}/{GUIDE_NAME}", "chosen": [s for s, _ in subs],
+                                    "reason": reason})
+                route.topics += [(product, f"{topic} > {sub}", f"{folder}/{sub_folder}") for sub, sub_folder in subs]
         return route
 
     def choose_circulars(
-        self, question: str, route: Route, max_docs: int
+        self,
+        question: str,
+        route: Route,
+        max_docs: int,
+        index_listing: Optional[Callable[[List[str], int], str]] = None,
     ) -> Tuple[List[str], List[Dict[str, object]]]:
         """doc_ids the LLM chose from the topic guides of a route, best first, and the steps.
 
-        A long topic guide is read in parts. When more than max_docs are chosen
-        overall, one more call picks max_docs from the chosen circulars' lines.
+        A long topic guide is read in parts. index_listing(chosen, budget_chars) gives
+        numbered circular lines from the term index (term_index.py), in the topic
+        guides' line format, for circulars not chosen yet; they are read as one more
+        part. When
+        more than max_docs are chosen overall, one more call picks max_docs from the
+        chosen circulars' lines.
         """
         subject = f"User question: {question}"
         system = CIRCULAR_PROMPT.format(max_choices=max_docs)
@@ -504,21 +575,29 @@ class LibraryNavigator:
         chosen: List[str] = []
         line_of: Dict[str, str] = {}
         steps: List[Dict[str, object]] = []
+
+        def read_part(name: str, part: str) -> None:
+            in_part = {}
+            for line in part.splitlines():
+                match = _CIRCULAR_LINE.match(line)
+                if match:
+                    in_part[int(match.group(1))] = match.group(2)
+                    line_of.setdefault(match.group(2), line.split(". ", 1)[-1])
+            if not in_part:
+                return
+            result = self._ask(system, f"{subject}\n\n{name}:\n{part}")
+            picked = [in_part[n] for n in parse_numbers(result, set(in_part), max_docs)] if result else []
+            steps.append({"guide": name, "chosen": picked, "reason": _reason(result) if result else "LLM call failed"})
+            chosen.extend(doc_id for doc_id in picked if doc_id not in chosen)
+
         for product, topic, folder in route.topics:
             guide = self.topic_guide(product, folder)
-            numbered = read_circulars(guide)
             for part in topic_guide_parts(guide, max(budget - 60, 800)):
-                in_part = {}
-                for line in part.splitlines():
-                    match = _CIRCULAR_LINE.match(line)
-                    if match:
-                        in_part[int(match.group(1))] = match.group(2)
-                        line_of.setdefault(match.group(2), line.split(". ", 1)[-1])
-                result = self._ask(system, f"{subject}\n\nGuide ({product}/{folder}/{GUIDE_NAME}):\n{part}")
-                picked = [in_part[n] for n in parse_numbers(result, set(in_part), max_docs)] if result else []
-                steps.append({"guide": f"{product}/{folder}/{GUIDE_NAME}", "chosen": picked,
-                              "reason": _reason(result) if result else "LLM call failed"})
-                chosen += [doc_id for doc_id in picked if doc_id not in chosen and doc_id in numbered.values()]
+                read_part(f"Guide ({product}/{folder}/{GUIDE_NAME})", part)
+        if index_listing:
+            listing = index_listing(list(chosen), max(budget - 120, 800))
+            if listing:
+                read_part("Index of section titles (circulars not chosen from the topic guides)", listing)
 
         if len(chosen) > max_docs:
             listing = "\n".join(f"{n}. {line_of.get(doc_id, doc_id)}" for n, doc_id in enumerate(chosen, 1))
@@ -529,6 +608,19 @@ class LibraryNavigator:
                           "reason": _reason(result) if result else "LLM call failed; kept the first"})
             chosen = final
         return chosen, steps
+
+    def index_terms(self, question: str) -> List[str]:
+        """Terms to look up in the term index for a question, chosen by the LLM."""
+        result = self._ask(INDEX_TERMS_PROMPT, f"User question: {question}")
+        raw = result.get("terms") if isinstance(result, dict) else result
+        if not isinstance(raw, list):
+            return []
+        terms = []
+        for item in raw:
+            term = re.sub(r"\s+", " ", str(item)).strip()
+            if term and term.lower() not in {t.lower() for t in terms}:
+                terms.append(term)
+        return terms[:MAX_INDEX_TERMS]
 
     def place(self, product: str, circular_number: str, subject: str, description: str) -> List[str]:
         """Topics a new circular belongs in, chosen from its product's guide; [] when
@@ -545,6 +637,27 @@ class LibraryNavigator:
         allowed = set(product_topics(product))
         picked, _ = self.choose(guide, text, _PLACE_TASK, MAX_TOPICS)
         return [topic for topic, _ in picked if topic in allowed]
+
+    def place_subtopics(
+        self, product: str, topics: Iterable[str], circular_number: str, subject: str, description: str
+    ) -> List[str]:
+        """Subtopics of a circular in each of its topics that is split, chosen from the
+        topic's guide; [] when none is chosen (keywords decide then)."""
+        text = (
+            "New circular:\n"
+            f"circular: {circular_number or 'N/A'}\n"
+            f"subject: {_clip(subject, 300)}\n"
+            f"summary: {_clip(description, 700)}"
+        )
+        found: List[str] = []
+        for topic in topics:
+            allowed = topic_subtopics(topic)
+            guide = self.topic_guide(product, topic_slug(topic))
+            if not allowed or not guide.exists():
+                continue
+            picked, _ = self.choose(guide, text, _PLACE_TASK, MAX_SUBTOPICS)
+            found += [sub for sub, _ in picked if sub in allowed and sub not in found]
+        return found
 
 
 def _reason(result) -> str:

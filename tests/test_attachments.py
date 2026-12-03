@@ -1,4 +1,4 @@
-"""Tests for PDFs from a zip download attached to the zip's circular."""
+﻿"""Tests for PDFs from a zip download attached to the zip's circular."""
 
 from pathlib import Path
 from typing import Any, Dict, List
@@ -128,7 +128,7 @@ def test_citations_of_an_attachment_name_its_circular(tmp_path: Path):
     retriever = VectorlessRetriever(config, _OneDocLLM(), catalog)
     manual = next(e for e in catalog.load_catalog() if e.doc_id == "manual")
     retriever.navigator.route = lambda question: Route()
-    retriever.navigator.choose_circulars = lambda question, route, max_docs: (["manual"], [])
+    retriever.navigator.choose_circulars = lambda question, route, max_docs, *rest: (["manual"], [])
 
     result = retriever.retrieve("How is the OTP entered?")
 

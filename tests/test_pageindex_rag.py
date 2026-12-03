@@ -140,11 +140,19 @@ def test_heuristic_indexing_and_catalog(tmp_path: Path):
     stats = rag.get_stats()
     assert stats["total_indexed"] == len(pdfs)
     assert stats["heuristic_indexed"] == len(pdfs)
-    assert (tmp_path / "pageindex" / "corpus_tree.json").exists()
+    assert (tmp_path / "pageindex" / "catalog.json").exists()
 
 
-def test_catalog_groups_circulars_by_topic(tmp_path: Path):
+def test_catalog_stores_one_flat_entry_per_circular(tmp_path: Path):
     catalog = PageIndexCatalog(tmp_path / "pageindex")
+    addendum = CatalogEntry(
+        doc_id="oc-200",
+        filename="OC 200.pdf",
+        circular_number="NPCI/UPI/OC No. 200/2024-25",
+        date="12 July 2024",
+        subject="Single Block Multiple Debits",
+        routed_topics=["Mandate & recurring payments", "Limits & transaction categories"],
+    )
     base = CatalogEntry(
         doc_id="oc-56",
         filename="Circular 56.pdf",
@@ -152,27 +160,17 @@ def test_catalog_groups_circulars_by_topic(tmp_path: Path):
         date="12 July 2018",
         subject="Rollout of UPI 2.0",
     )
-    addendum = CatalogEntry(
-        doc_id="oc-200",
-        filename="OC 200.pdf",
-        circular_number="NPCI/UPI/OC No. 200/2024-25",
-        date="12 July 2024",
-        subject="Single Block Multiple Debits",
-    )
 
     catalog.save_catalog([base, addendum])
+    stored = json.loads(catalog.catalog_path.read_text(encoding="utf-8"))
     entries = {entry.doc_id: entry for entry in catalog.load_catalog()}
-    tree = json.loads(catalog.corpus_tree_path.read_text(encoding="utf-8"))
 
-    assert "Mandate & recurring payments" in entries["oc-200"].topics
-    assert any(
-        child["node_type"] == "topic_group"
-        for product in tree["children"]
-        for child in product["children"]
-    )
+    assert stored["schema_version"] == CATALOG_SCHEMA_VERSION
+    # A circular in two topics is stored once, with both topics.
+    assert [c["doc_id"] for c in stored["circulars"]] == ["oc-200", "oc-56"]
+    assert entries["oc-200"].topics == ["Mandate & recurring payments", "Limits & transaction categories"]
 
-
-def test_catalog_migrates_existing_year_tree(tmp_path: Path):
+def test_catalog_is_read_from_an_older_corpus_tree(tmp_path: Path):
     catalog = PageIndexCatalog(tmp_path / "pageindex")
     legacy_entry = CatalogEntry(
         doc_id="oc-226",
@@ -180,34 +178,35 @@ def test_catalog_migrates_existing_year_tree(tmp_path: Path):
         circular_number="OC 226",
         subject="Additional authentication methods",
     )
-    catalog.corpus_tree_path.write_text(
+    leaf = {"node_type": "document", "metadata": legacy_entry.model_dump()}
+    # A circular in two groups of the old tree was a leaf in each.
+    catalog.legacy_corpus_tree_path.write_text(
         json.dumps({
-            "schema_version": 1,
-            "children": [{
-                "node_type": "year_group",
-                "children": [{
-                    "node_type": "document",
-                    "metadata": legacy_entry.model_dump(),
-                }],
-            }],
+            "schema_version": 8,
+            "children": [{"node_type": "topic_group", "children": [leaf]},
+                         {"node_type": "topic_group", "children": [leaf]}],
         }),
         encoding="utf-8",
     )
 
     entries = catalog.load_catalog()
 
+    assert [e.doc_id for e in entries] == ["oc-226"]
     assert entries[0].topics == ["Authentication & security"]
-    saved = json.loads(catalog.corpus_tree_path.read_text(encoding="utf-8"))
+    saved = json.loads(catalog.catalog_path.read_text(encoding="utf-8"))
     assert saved["schema_version"] == CATALOG_SCHEMA_VERSION
-    # Regrouped by product, topic and financial year; this circular has no date
-    # or year anywhere.
-    [product] = saved["children"]
-    [topic] = product["children"]
-    assert topic["title"] == "Authentication & security"
-    assert [group["title"] for group in topic["children"]] == [
-        "Circulars with no issue date or financial year found"
-    ]
+    assert [c["doc_id"] for c in saved["circulars"]] == ["oc-226"]
+    assert catalog.legacy_corpus_tree_path.exists()  # left on disk, no longer read
 
+
+def test_catalog_is_read_from_a_bare_list(tmp_path: Path):
+    catalog = PageIndexCatalog(tmp_path / "pageindex")
+    entry = CatalogEntry(doc_id="oc-226", filename="OC 226.pdf", subject="Additional authentication methods")
+    catalog.catalog_path.write_text(json.dumps([entry.model_dump()]), encoding="utf-8")
+
+    assert [e.doc_id for e in catalog.load_catalog()] == ["oc-226"]
+    saved = json.loads(catalog.catalog_path.read_text(encoding="utf-8"))
+    assert saved["schema_version"] == CATALOG_SCHEMA_VERSION
 
 def test_rupay_topics_use_product_specific_rules(tmp_path: Path):
     catalog = PageIndexCatalog(tmp_path / "pageindex")

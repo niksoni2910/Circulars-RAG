@@ -10,7 +10,7 @@ Sources, most reliable first:
 """
 
 import re
-from typing import Iterable, Optional
+from typing import Iterable, Optional, Set
 
 UNDATED = "Undated"
 
@@ -73,6 +73,17 @@ def from_range_text(text: str, require_prefix: bool = False) -> Optional[str]:
     return None
 
 
+def named_in(text: str) -> Set[str]:
+    """FY labels a question names as a year range: "FY 2025-26", "2023-24", "FY25-26"."""
+    found = set()
+    for pattern in (_FY_RANGE, _LONG_RANGE):
+        for match in pattern.finditer(text or ""):
+            start = _start_from_pair(match.group(1), match.group(2))
+            if start:
+                found.add(label(start))
+    return found
+
+
 def from_date(date: str) -> Optional[str]:
     """FY of an issue date such as "12 May 2025", "March 28, 2024" or "02/03/2023" (day first)."""
     date = date or ""
@@ -113,7 +124,7 @@ def sort_key(fy: str) -> int:
 
 
 def title(fy: str) -> str:
-    """Heading for a financial-year group in the corpus tree."""
+    """Heading for a financial-year group in a topic guide."""
     start = sort_key(fy)
     if start < 0:
         return "Circulars with no issue date or financial year found"

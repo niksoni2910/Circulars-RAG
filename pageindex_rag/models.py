@@ -106,6 +106,20 @@ class CatalogEntry(BaseModel):
     archive: str = ""
     attached_to: str = ""
     attached_to_doc_id: str = ""
+    # Circulars of the same number family (OC 94 and its addendum OC 94A, or two
+    # addenda of one circular) or named by number in the subject, newest first.
+    # Set from the catalog on every save (catalog.py); read at retrieval, where a
+    # chosen circular brings its linked ones with it.
+    linked_doc_ids: List[str] = Field(default_factory=list)
+    # Other financial years of the same yearly document (the RuPay insurance program and
+    # its annexures, for example), newest first; see catalog.link_series. At retrieval
+    # the year a question names is read in place of the one chosen.
+    series_doc_ids: List[str] = Field(default_factory=list)
+    # Subtopics of the topics that are split into subtopics (topics.SUBTOPIC_KEYWORDS),
+    # like topics and routed_topics: routed_subtopics are chosen by reading the topic's
+    # agents.md guide, and when none are set the keyword lists decide.
+    subtopics: List[str] = Field(default_factory=list)
+    routed_subtopics: List[str] = Field(default_factory=list)
 
 
 class RetrievedNode(BaseModel):

@@ -3,7 +3,7 @@
 Batch Indexing Script for Circulars PageIndex RAG.
 
 Indexes all circular PDFs in a folder into vectorless PageIndex hierarchical trees
-and updates outputs/pageindex/corpus_tree.json.
+and updates outputs/pageindex/catalog.json.
 
 If <input-dir>/manifest.csv exists and --input-dir is not given, the catalog is
 synced with it: new and revised circulars are indexed and withdrawn ones removed.
@@ -15,6 +15,8 @@ Usage:
     python batch_index.py --limit 10 --workers 4
     python batch_index.py --records 3785,666   # only these manifest ids
     python batch_index.py --no-llm   # Fast offline heuristic tree indexing
+    python batch_index.py --retitle-sections   # name sections split off by page count
+    python batch_index.py --place-subtopics    # place circulars of split topics in subtopics
 """
 
 import argparse
@@ -33,6 +35,8 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from pipeline import create_pipeline, CircularsRAGPipeline
 from pageindex_rag.pdf_extractor import make_doc_id
 from pageindex_rag.manifest_sync import MANIFEST_NAME, plan_sync, reuse_tree
+from pageindex_rag.topics import topic_subtopics
+from pageindex_rag.tree_indexer import page_range_nodes
 
 
 def find_pdfs(folder: Path) -> List[Path]:
@@ -77,8 +81,8 @@ def run_sync(pipeline: CircularsRAGPipeline, manifest: Path, args) -> int:
         print("Dry run: nothing was changed.")
         return 0
 
-    if (plan.tasks or plan.withdrawn) and catalog.corpus_tree_path.exists():
-        shutil.copy2(catalog.corpus_tree_path, catalog.corpus_tree_path.with_suffix(".json.bak"))
+    if (plan.tasks or plan.withdrawn) and catalog.catalog_path.exists():
+        shutil.copy2(catalog.catalog_path, catalog.catalog_path.with_suffix(".json.bak"))
     catalog.remove_documents(e.doc_id for e in plan.withdrawn)
     filled = catalog.fill_from_manifest(plan.year_labels, plan.archives)
     if filled:
@@ -104,8 +108,9 @@ def run_sync(pipeline: CircularsRAGPipeline, manifest: Path, args) -> int:
         # A newly built circular is placed in topics by reading the agents.md guides;
         # reused or restored ones keep the topics they had.
         routed = pipeline.place_topics(tree) if task.action == "build" and use_llm is not False else None
+        subtopics = pipeline.place_subtopics(tree, routed) if routed else None
         with lock:
-            catalog.save_document_tree(tree, routed_topics=routed)
+            catalog.save_document_tree(tree, routed_topics=routed, routed_subtopics=subtopics)
             # Old versions go only once the replacement is saved.
             catalog.remove_documents(task.old_doc_ids)
         return task.action
@@ -123,6 +128,8 @@ def run_sync(pipeline: CircularsRAGPipeline, manifest: Path, args) -> int:
                 failed += 1
                 print(f"[{idx}/{len(tasks)}] FAIL {name}: {exc}")
 
+    status_updates = catalog.sync_rule_statuses_from_manifest(manifest)
+    print(f"Rule registry statuses synced: {status_updates}")
     stats = pipeline.get_stats()
     print(f"\nAdded or updated: {done} | Removed (withdrawn): {len(plan.withdrawn)} | Failed: {failed}")
     print(f"Catalog total: {stats['total_indexed']} circulars ({stats['total_pages']} pages)")
@@ -149,8 +156,8 @@ def place_all_topics(pipeline, fresh: bool = False) -> int:
         print("--place-topics needs the LLM (see .env).")
         return 1
     catalog = pipeline.catalog
-    if catalog.corpus_tree_path.exists():
-        shutil.copy2(catalog.corpus_tree_path, catalog.corpus_tree_path.with_suffix(".json.bak"))
+    if catalog.catalog_path.exists():
+        shutil.copy2(catalog.catalog_path, catalog.catalog_path.with_suffix(".json.bak"))
     entries = catalog.load_catalog()
     changed = 0
     for n, entry in enumerate(entries, 1):
@@ -165,7 +172,62 @@ def place_all_topics(pipeline, fresh: bool = False) -> int:
             changed += 1
     catalog.save_catalog(entries)
     print(f"Topics changed for {changed} of {len(entries)} circulars "
-          f"(previous corpus tree: {catalog.corpus_tree_path.with_suffix('.json.bak').name}).")
+          f"(previous catalog: {catalog.catalog_path.with_suffix('.json.bak').name}).")
+    return 0
+
+
+def place_all_subtopics(pipeline, fresh: bool = False) -> int:
+    """Place every circular of a topic split into subtopics (topics.SUBTOPIC_KEYWORDS)
+    in subtopics, by reading the topic's agents.md guide. Added to the subtopics a
+    circular has; with fresh, they replace them."""
+    if not pipeline.config.llm.is_configured:
+        print("--place-subtopics needs the LLM (see .env).")
+        return 1
+    catalog = pipeline.catalog
+    if catalog.catalog_path.exists():
+        shutil.copy2(catalog.catalog_path, catalog.catalog_path.with_suffix(".json.bak"))
+    entries = catalog.load_catalog()
+    todo = [n for n, e in enumerate(entries) if any(topic_subtopics(t) for t in e.topics)]
+    changed = 0
+    for count, n in enumerate(todo, 1):
+        entry = entries[n]
+        placed = pipeline.retriever.navigator.place_subtopics(
+            entry.product, entry.topics, entry.circular_number, entry.subject, entry.doc_description
+        )
+        print(f"[{count}/{len(todo)}] {entry.filename}: {'; '.join(placed) or 'no choice, subtopics kept'}")
+        subtopics = placed if fresh else add_topics(entry.routed_subtopics, placed)
+        if placed and subtopics != entry.routed_subtopics:
+            entries[n] = entry.model_copy(update={"routed_subtopics": subtopics})
+            changed += 1
+    catalog.save_catalog(entries)
+    print(f"Subtopics changed for {changed} of {len(todo)} circulars.")
+    return 0
+
+
+def retitle_all_sections(pipeline) -> int:
+    """Give every section titled only by its page range ("Annexure B (pp. 8-12)") a title
+    and summary from its pages (one LLM call each). Tree files are rewritten; the
+    catalog and guides do not change."""
+    if not pipeline.config.llm.is_configured:
+        print("--retitle-sections needs the LLM (see .env).")
+        return 1
+    catalog = pipeline.catalog
+    entries = catalog.load_catalog()
+    total = 0
+    for n, entry in enumerate(entries, 1):
+        try:
+            tree = catalog.load_document_tree(entry.doc_id)
+        except (FileNotFoundError, ValueError):
+            continue
+        waiting = len(page_range_nodes(tree.structure))
+        if not waiting:
+            continue
+        changed = pipeline.indexer.retitle_page_ranges(tree)
+        if changed:
+            catalog.write_tree(tree)
+            total += changed
+        print(f"[{n}/{len(entries)}] {entry.filename}: {changed} of {waiting} sections retitled")
+    print(f"Sections retitled: {total}")
     return 0
 
 
@@ -187,7 +249,15 @@ def main() -> None:
                              "agents.md guides (one LLM call each), then exit. Topics are added "
                              "to the ones a circular has, never removed")
     parser.add_argument("--fresh-topics", action="store_true",
-                        help="With --place-topics: replace each circular's topics instead of adding")
+                        help="With --place-topics or --place-subtopics: replace each circular's "
+                             "topics or subtopics instead of adding")
+    parser.add_argument("--place-subtopics", action="store_true",
+                        help="Place every circular of a topic that is split into subtopics in "
+                             "subtopics by reading the topic's agents.md guide (one LLM call each), "
+                             "then exit")
+    parser.add_argument("--retitle-sections", action="store_true",
+                        help="Give each section titled only by its page range a title and summary "
+                             "from its pages (one LLM call each), then exit")
     parser.add_argument("--verbose", action="store_true", help="Enable debug logging")
     args = parser.parse_args()
 
@@ -200,6 +270,10 @@ def main() -> None:
     pipeline = create_pipeline(input_dir=args.input_dir, output_dir=args.output_dir)
     if args.place_topics:
         sys.exit(place_all_topics(pipeline, fresh=args.fresh_topics))
+    if args.place_subtopics:
+        sys.exit(place_all_subtopics(pipeline, fresh=args.fresh_topics))
+    if args.retitle_sections:
+        sys.exit(retitle_all_sections(pipeline))
     input_folder = pipeline.config.input_dir
     if not input_folder.is_absolute():
         input_folder = PROJECT_ROOT / input_folder
@@ -243,8 +317,9 @@ def main() -> None:
             return "skipped"
         tree = pipeline.indexer.build_from_pdf(pdf_path, use_llm=use_llm)
         routed = pipeline.place_topics(tree) if use_llm is not False else None
+        subtopics = pipeline.place_subtopics(tree, routed) if routed else None
         with catalog_lock:
-            pipeline.catalog.save_document_tree(tree, routed_topics=routed)
+            pipeline.catalog.save_document_tree(tree, routed_topics=routed, routed_subtopics=subtopics)
         return f"ok ({len(tree.pages)}p, {len(tree.structure)} root nodes)"
 
     if args.workers <= 1:
@@ -282,7 +357,7 @@ def main() -> None:
     print("\n" + "=" * 72)
     print(f"Finished in {elapsed:.2f}s | Indexed: {succeeded} | Skipped: {skipped} | Failed: {failed}")
     print(f"Catalog total: {stats['total_indexed']} circulars ({stats['total_pages']} pages)")
-    print(f"Corpus tree  : {stats['corpus_tree_path']}")
+    print(f"Catalog file : {stats['catalog_path']}")
     print("=" * 72)
 
 
