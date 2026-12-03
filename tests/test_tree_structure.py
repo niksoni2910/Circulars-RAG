@@ -136,7 +136,7 @@ def test_multi_pass_tree_has_no_repeats_or_overlaps():
     config = PipelineConfig()
     config.indexing.max_pages_per_node = 3
     builder = PageIndexTreeBuilder(config, _RepeatingLLM())
-    pages = [PageContent(page_number=i, text=f"page {i} text", word_count=3) for i in range(1, 10)]
+    pages = [PageContent(page_number=i, text=f"page {i} text") for i in range(1, 10)]
     metadata = CircularMetadata(doc_id="doc", filename="doc.pdf")
 
     nodes = builder._build_with_llm(pages, [], metadata)

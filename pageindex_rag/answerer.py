@@ -1,6 +1,7 @@
 """Grounded answer synthesis with circular & page citations."""
 
 import logging
+import re
 from typing import List, Dict, Any
 
 from .config import PipelineConfig
@@ -15,7 +16,7 @@ Answer the user's question strictly using the retrieved circular pages provided 
 
 Guidelines:
 1. Be accurate, concise, and structured (use bullet points or tables for limits, timelines, or rules).
-2. Always cite the exact Circular Number, Date (if available), and Page Number inline, e.g. [NPCI/UPI/OC No. 192/2023-24, p. 1].
+2. Always cite the page inline with the Circular field of its page header copied in full, and the Page Number, e.g. [NPCI/UPI/OC No. 192/2023-24, p. 1]. A document attached to a circular (an annexure or user manual) has its own page numbers, so cite it with its whole label, e.g. [Annexure C - Claim form 2019-20 (attached to NPCI/2019-20/RuPay/003), p. 3], never with the circular number alone.
 3. If an addendum or later circular modifies/supersedes an earlier circular in the context, explicitly highlight the latest effective rule and timeline.
 4. If the retrieved pages do not contain enough information to answer the question, state clearly what is missing instead of guessing.
 5. For tables, keep every value attached to its exact row label. Do not shift values between transaction, daily, and monthly limits. If OCR makes a mapping uncertain, state the uncertainty rather than guessing."""
@@ -34,6 +35,42 @@ def format_page_block(page_item: Dict[str, Any]) -> str:
         f"=== Circular: {circ} | Date: {date} | File: {page_item['filename']} | Page {page_item['page_number']} ===\n"
         f"{page_item['text']}"
     )
+
+
+_CITATION = re.compile(r"\[([^\[\]]+?),\s*(p{1,2}\.?\s*\d+[^\[\]]*)\]", re.IGNORECASE)
+_CITED_PAGE = re.compile(r"\d+")
+
+
+def relabel_attachment_citations(answer_text: str, pages: List[Dict[str, Any]]) -> str:
+    """Point citations of attachment pages at the attachment, not its circular.
+
+    A small model often cites a page of an annexure or user manual with only the
+    number of the circular it is attached to, e.g. [NPCI/RuPay/OC-39/FY 25-26, p. 6]
+    for page 6 of the 12-page OC 039 user manual, when the circular itself has 2
+    pages. When the cited pages are not pages of that circular in the context but
+    are all pages of exactly one of its attachments, the citation is rewritten
+    with the attachment's label. Otherwise it is left as written.
+    """
+    pages_of: Dict[str, set] = {}
+    attachments_of: Dict[str, List[str]] = {}
+    for item in pages:
+        label = item.get("circular_number") or item["filename"]
+        pages_of.setdefault(label, set()).add(item["page_number"])
+        parent = item.get("attached_to")
+        if parent and label not in attachments_of.setdefault(parent, []):
+            attachments_of[parent].append(label)
+
+    def fix(match: "re.Match") -> str:
+        cited, page_text = match.group(1).strip(), match.group(2)
+        numbers = {int(n) for n in _CITED_PAGE.findall(page_text)}
+        if cited not in attachments_of or numbers & pages_of.get(cited, set()):
+            return match.group(0)
+        holders = [a for a in attachments_of[cited] if numbers <= pages_of[a]]
+        if len(holders) != 1:
+            return match.group(0)
+        return f"[{holders[0]}, {page_text}]"
+
+    return _CITATION.sub(fix, answer_text)
 
 
 def _is_context_error(exc: Exception) -> bool:
@@ -84,6 +121,7 @@ class GroundedAnswerer:
                 )
                 logger.warning("Grounded answer synthesis failed (%s)", exc)
                 break
+        answer_text = relabel_attachment_citations(answer_text, pages)
 
         citations: List[Dict[str, Any]] = []
         seen_citations = set()

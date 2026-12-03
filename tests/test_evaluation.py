@@ -13,7 +13,6 @@ from pageindex_rag.evaluation import (
     normalize,
     score_answer,
     score_retrieval,
-    score_shortlist,
     summarize,
     validate_questions,
 )
@@ -61,13 +60,24 @@ def test_contains_fact_matches_whole_words_only():
     assert not contains_fact("nothing here", ["5412", "digital gold"])
 
 
-def test_score_shortlist_reports_rank_and_use():
+def test_score_retrieval_reports_whether_navigation_reached_a_source():
     q = _question()
-    assert score_shortlist(q, ["x", "doc-b"], 0.5) == {
-        "shortlist_hit": True, "shortlist_rank": 2, "shortlist_confidence": 0.5, "shortlist_used": True,
-    }
-    assert score_shortlist(q, ["x"], 0.1)["shortlist_hit"] is False
-    assert score_shortlist(q, ["x"], 0.1)["shortlist_used"] is False
+    retrieval = _retrieval(["x"], [], [])
+    retrieval.reasoning_trace = {"navigation": {"topics": ["upi/Limits"], "candidate_doc_ids": ["x", "doc-b"]}}
+    scores = score_retrieval(q, retrieval)
+    assert scores["navigation_hit"] is True and scores["navigation_topics"] == ["upi/Limits"]
+    retrieval.reasoning_trace = {"navigation": {"topics": ["upi/QR"], "candidate_doc_ids": ["x"]}}
+    assert score_retrieval(q, retrieval)["navigation_hit"] is False
+
+
+def test_score_retrieval_reports_recall_precision_and_mrr():
+    q = _question()
+    retrieval = _retrieval(["doc-a", "doc-b", "doc-c"], [("doc-a", 1, 2)], [("doc-a", 2)])
+    scores = score_retrieval(q, retrieval)
+    assert scores["mrr"] == 1.0
+    assert scores["recall_at_5"] is True
+    assert scores["recall_at_10"] is True
+    assert scores["precision_at_5"] == 0.667
 
 
 def test_score_retrieval_checks_each_stage_separately():
@@ -96,6 +106,8 @@ def test_score_answer_requires_every_fact_and_a_correct_citation():
                        citations=[{"doc_id": "doc-a", "page_number": 2}], retrieval=retrieval)
     scores = score_answer(q, good)
     assert scores["answer_correct"] and scores["missing_facts"] == [] and scores["citation_hit"]
+    assert scores["citation_precision"] == 1.0
+    assert scores["citation_coverage"] == 0.5
 
     partial = QueryResult(query="q", answer="Up to Rs 15000.",
                           citations=[{"doc_id": "doc-a", "page_number": 3}], retrieval=retrieval)
@@ -122,11 +134,11 @@ def test_validate_questions_flags_unknown_docs_and_pages():
 
 def test_summarize_counts_only_stages_that_ran():
     rows = [
-        {"shortlist_hit": True, "stage1_hit": True, "stage1_rank": 1},
-        {"shortlist_hit": False, "stage1_hit": True, "stage1_rank": 3},
+        {"navigation_hit": True, "stage1_hit": True, "stage1_rank": 1},
+        {"navigation_hit": False, "stage1_hit": True, "stage1_rank": 3},
     ]
     summary = summarize(rows)
-    assert summary["stages"]["shortlist_hit"]["rate"] == 0.5
+    assert summary["stages"]["navigation_hit"]["rate"] == 0.5
     assert summary["stages"]["stage1_hit"]["rate"] == 1.0
     assert "answer_correct" not in summary["stages"]
     assert summary["stage1_mean_rank_when_hit"] == 2.0

@@ -2,13 +2,11 @@
 """
 Measure each pipeline stage against the question set in eval/questions.jsonl.
 
-Modes (each includes the ones before it):
-    shortlist   CPU shortlist only; no LLM calls, finishes in seconds
-    retrieval   + Stage 1 document selection and Stage 2 tree search
-    full        + Stage 3 answer and citations (default)
+Modes:
+    retrieval   navigation through the agents.md guides and tree search only
+    full        + the answer and citations (default)
 
 Usage:
-    python eval.py --mode shortlist
     python eval.py --mode retrieval --limit 10
     python eval.py --ids upi-biometric-limit rupay-autopay-afa
     python eval.py --tag names_circular
@@ -33,12 +31,11 @@ from pageindex_rag.evaluation import (
     load_questions,
     score_answer,
     score_retrieval,
-    score_shortlist,
     summarize,
     validate_questions,
 )
 
-MODES = ("shortlist", "retrieval", "full")
+MODES = ("retrieval", "full")
 
 
 def main() -> int:
@@ -48,7 +45,6 @@ def main() -> int:
     parser.add_argument("--ids", nargs="+", help="Only these question ids")
     parser.add_argument("--tag", action="append", help="Only questions with this tag (repeatable)")
     parser.add_argument("--limit", type=int, help="Stop after this many questions")
-    parser.add_argument("--shortlist-size", type=int, default=16, help="Shortlist size (the retriever uses 16)")
     parser.add_argument("--out", default="outputs/eval", help="Folder for result runs")
     parser.add_argument("--check-sources", action="store_true",
                         help="Only check that each required fact appears on its expected page; no LLM calls")
@@ -101,13 +97,10 @@ def main() -> int:
         for n, question in enumerate(questions, start=1):
             row = {"id": question.id, "question": question.question, "tags": question.tags,
                    "reviewed": question.reviewed}
-            shortlisted, confidence = rag.catalog.shortlist(question.question, limit=args.shortlist_size)
-            row.update(score_shortlist(question, [e.doc_id for e in shortlisted], confidence))
-
             try:
-                if mode_index == 1:
+                if mode_index == 0:
                     row.update(score_retrieval(question, rag.retrieve(question.question)))
-                elif mode_index == 2:
+                else:
                     result = rag.query(question.question)
                     row.update(score_retrieval(question, result.retrieval))
                     row.update(score_answer(question, result))
@@ -167,9 +160,9 @@ def _check_sources(rag, questions) -> int:
 
 
 def _marks(row) -> str:
-    """Compact per-question status, e.g. 'S+ 1+ 2- C- G+ A- R-'."""
+    """Compact per-question status, e.g. 'N+ S+ T- C- G+ A- R-'."""
     parts = []
-    for key, short in (("shortlist_hit", "S"), ("stage1_hit", "1"), ("stage2_hit", "2"),
+    for key, short in (("navigation_hit", "N"), ("stage1_hit", "S"), ("stage2_hit", "T"),
                        ("context_hit", "C"), ("answer_generated", "G"), ("answer_correct", "A"),
                        ("citation_hit", "R")):
         if row.get(key) is not None:
@@ -184,20 +177,17 @@ def _print_summary(summary, results) -> None:
     for stage in summary["stages"].values():
         print(f"{stage['label']:<52} {stage['hits']:>3}/{stage['total']:<3} {stage['rate']:>6.1%}")
     if "stage1_mean_rank_when_hit" in summary:
-        print(f"Stage 1 mean rank of the first correct circular: {summary['stage1_mean_rank_when_hit']}")
+        print(f"Mean rank of the first correct circular chosen: {summary['stage1_mean_rank_when_hit']}")
     if summary["errors"]:
         print(f"Errors: {summary['errors']} (see results.jsonl)")
     if summary["unreviewed_questions"]:
         print(f"Note: {summary['unreviewed_questions']} question(s) are not yet marked reviewed.")
     print("=" * 64)
 
-    # The earliest stage that failed is where to look first. A shortlist miss
-    # only counts when the retriever used the shortlist (confidence >= 0.25).
+    # The earliest stage that failed is where to look first.
     first_failures = {}
     for row in results:
-        for key in ("shortlist_hit", "stage1_hit", "stage2_hit", "context_hit", "answer_generated", "answer_correct"):
-            if key == "shortlist_hit" and not row.get("shortlist_used"):
-                continue
+        for key in ("navigation_hit", "stage1_hit", "stage2_hit", "context_hit", "answer_generated", "answer_correct"):
             if row.get(key) is False:
                 first_failures.setdefault(key, []).append(row["id"])
                 break

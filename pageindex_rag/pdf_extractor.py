@@ -6,7 +6,7 @@ import logging
 import os
 import threading
 from pathlib import Path
-from typing import List, Dict, Any, Tuple
+from typing import List, Any, Tuple
 
 import pymupdf
 
@@ -51,7 +51,6 @@ DATE_PATTERNS = [
 ]
 
 SUBJECT_PATTERN = re.compile(r"(?:Subject|Sub)\s*[:\-]\s*(.+)", re.IGNORECASE)
-REF_OC_PATTERN = re.compile(r"\b(?:OC|Circular)\s*(?:No\.?)?\s*(\d+\s*[A-Z]?)\b", re.IGNORECASE)
 
 
 def make_doc_id(pdf_path: Path) -> str:
@@ -128,8 +127,6 @@ def extract_pdf_pages(pdf_path: Path, ocr_dpi: int = 300) -> Tuple[List[PageCont
                 PageContent(
                     page_number=idx,
                     text=cleaned,
-                    char_count=len(cleaned),
-                    word_count=len(cleaned.split()),
                 )
             )
 
@@ -140,9 +137,8 @@ def extract_pdf_pages(pdf_path: Path, ocr_dpi: int = 300) -> Tuple[List[PageCont
 
 
 def extract_circular_metadata(pdf_path: Path, pages: List[PageContent]) -> CircularMetadata:
-    """Extract circular number, date, subject, and cross-references from page 1 & filename."""
+    """Extract circular number, date and subject from page 1 and the filename."""
     first_page_text = pages[0].text if pages else ""
-    full_text_head = "\n".join(p.text for p in pages[:2])
 
     # Circular number
     circular_number = ""
@@ -185,14 +181,6 @@ def extract_circular_metadata(pdf_path: Path, pages: List[PageContent]) -> Circu
     if not subject:
         subject = pdf_path.stem
 
-    # Referenced circulars (e.g. addendums referencing earlier OCs)
-    refs_found = set()
-    own_num_match = re.search(r"\b(\d+[A-Z]?)\b", circular_number)
-    own_num = own_num_match.group(1).upper() if own_num_match else ""
-    for m in REF_OC_PATTERN.finditer(full_text_head):
-        num = re.sub(r"\s+", "", m.group(1)).upper()
-        if num and num != own_num:
-            refs_found.add(f"OC {num}")
 
     return CircularMetadata(
         doc_id=make_doc_id(pdf_path),
@@ -200,6 +188,5 @@ def extract_circular_metadata(pdf_path: Path, pages: List[PageContent]) -> Circu
         circular_number=circular_number,
         date=date_str,
         subject=subject,
-        references=sorted(refs_found),
         page_count=len(pages),
     )

@@ -9,8 +9,6 @@ class PageContent(BaseModel):
 
     page_number: int = Field(..., ge=1, description="1-based physical page number")
     text: str = Field(default="", description="Extracted text on this page")
-    char_count: int = Field(default=0)
-    word_count: int = Field(default=0)
 
 
 class PageNode(BaseModel):
@@ -46,13 +44,14 @@ class CircularMetadata(BaseModel):
     product: str = Field(default="", description="NPCI product: 'upi' or 'rupay'")
     circular_number: str = Field(default="", description="e.g. NPCI/UPI/OC No. 192/2023-24")
     date: str = Field(default="", description="Issue date extracted from circular")
-    subject: str = Field(default="", description="Circular subject / title")
-    references: List[str] = Field(
-        default_factory=list,
-        description="Referenced/amended circular numbers (e.g. OC 141, OC 163)",
+    financial_year: str = Field(
+        default="",
+        description='Indian financial year (April to March), e.g. "FY 2025-26"; see financial_year.py',
     )
+    subject: str = Field(default="", description="Circular subject / title")
     page_count: int = Field(default=0, ge=0)
     doc_description: str = Field(default="", description="High-level document summary")
+    archive: str = Field(default="", description="Zip download this PDF was unpacked from, if any")
 
 
 class DocumentTree(BaseModel):
@@ -91,14 +90,22 @@ class CatalogEntry(BaseModel):
     product: str = ""
     circular_number: str = ""
     date: str = ""
+    financial_year: str = ""  # e.g. "FY 2025-26", or "Undated"
     subject: str = ""
-    references: List[str] = Field(default_factory=list)
     topics: List[str] = Field(default_factory=list)
-    related_doc_ids: List[str] = Field(default_factory=list)
+    # Topics chosen by reading the library's agents.md guides when the circular was
+    # indexed (library.py). When set, they are its topics; when empty, the keyword
+    # lists in topics.py decide.
+    routed_topics: List[str] = Field(default_factory=list)
     page_count: int = 0
     doc_description: str = ""
-    tree_file: str = ""
     indexing_mode: str = "llm"
+    # Set for a PDF from a zip download (see archives.py). A PDF in the zip with no
+    # circular number of its own, such as an annexure or user manual, is attached
+    # to the zip's circular: its number and doc_id are stored here.
+    archive: str = ""
+    attached_to: str = ""
+    attached_to_doc_id: str = ""
 
 
 class RetrievedNode(BaseModel):
@@ -115,7 +122,7 @@ class RetrievedNode(BaseModel):
 
 
 class RetrievalResult(BaseModel):
-    """Output of two-stage vectorless reasoning retrieval."""
+    """Output of vectorless retrieval: chosen circulars, sections and pages."""
 
     query: str
     selected_docs: List[Dict[str, Any]] = Field(default_factory=list)

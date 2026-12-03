@@ -3,7 +3,7 @@ End-to-End Vectorless PageIndex RAG Pipeline for NPCI Circulars.
 
 Architecture (Vectorless — no embeddings, no chunking, no vector DB):
     1. Indexing:  PDF -> PyMuPDF Page Extraction -> PageIndex Hierarchical Tree + Summaries -> JSON + Catalog
-    2. Retrieval: Query -> Stage 1 (LLM reasons over Catalog) -> Stage 2 (LLM traverses PageIndex Trees) -> Pages
+    2. Retrieval: Query -> LLM reads the agents.md library (product, topic, circulars) -> LLM searches each PageIndex tree -> Pages
     3. Answer:    Query + Exact Retrieved Pages -> Grounded Answer with Circular & Page Citations
 """
 
@@ -72,11 +72,29 @@ class CircularsRAGPipeline:
             return tree
 
         tree = self.indexer.build_from_pdf(path, use_llm=use_llm, product=expected_product)
-        self.catalog.save_document_tree(tree)
+        routed = self.place_topics(tree) if use_llm is not False else None
+        self.catalog.save_document_tree(tree, routed_topics=routed)
         return tree
 
+    def place_topics(self, tree: DocumentTree) -> Optional[list]:
+        """Topics for a newly built circular, chosen by reading the library's
+        agents.md guides (library.py). None when the LLM is not configured or no
+        valid topic was chosen; the keyword lists in topics.py decide then."""
+        if not self.config.llm.is_configured:
+            return None
+        meta = tree.metadata
+        topics = self.retriever.navigator.place(
+            normalize_product(meta.product or infer_product(meta.filename)),
+            meta.circular_number,
+            meta.subject,
+            meta.doc_description,
+        )
+        if topics:
+            logger.info("Placed %s in: %s", meta.filename, "; ".join(topics))
+        return topics or None
+
     def retrieve(self, query: str) -> RetrievalResult:
-        """Run two-stage vectorless PageIndex reasoning retrieval."""
+        """Read the agents.md library, then the chosen circulars' trees, to find pages."""
         if not self.config.llm.is_configured:
             raise RuntimeError(
                 "LLM is not configured. Copy .env.example to .env and set LLM_API_KEY / LLM_BASE_URL."

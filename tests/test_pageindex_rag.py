@@ -5,10 +5,9 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List
 
-import pytest
 
 from pageindex_rag.config import PipelineConfig, LLMConfig
-from pageindex_rag.catalog import PageIndexCatalog
+from pageindex_rag.catalog import CATALOG_SCHEMA_VERSION, PageIndexCatalog
 from pageindex_rag.llm_client import extract_json
 from pageindex_rag.manifest_sync import plan_sync
 from pageindex_rag.models import CatalogEntry
@@ -33,7 +32,7 @@ def _sample_pdf() -> Path:
 
 
 class MockLLMClient:
-    """Deterministic mock LLM client for testing PageIndex indexing & 2-stage retrieval."""
+    """Deterministic mock LLM client for testing PageIndex indexing and library navigation."""
 
     def __init__(self, target_doc_id: str):
         self.target_doc_id = target_doc_id
@@ -88,10 +87,10 @@ class MockLLMClient:
                 ],
             }
 
-        if "vectorless document router" in sys_msg:
-            # The catalog holds only the sample circular, numbered [1].
-            assert "[1] " in user_msg
-            return {"ratings": {"1": 3}}
+        if "choose which NPCI UPI and RuPay circulars to read" in sys_msg:
+            # The topic guide lists only the sample circular, numbered 1.
+            assert re.search(r"^1\. .*\(`" + re.escape(self.target_doc_id) + r"`\)", user_msg, re.MULTILINE)
+            return {"choices": [1], "reason": "The only circular on the scheme."}
 
         if "PageIndex vectorless tree search" in sys_msg:
             return {
@@ -114,7 +113,7 @@ def test_pdf_and_circular_metadata_extraction():
     pages, toc = extract_pdf_pages(sample_pdf)
     assert len(pages) >= 1
     assert pages[0].page_number == 1
-    assert pages[0].word_count > 20
+    assert len(pages[0].text.split()) > 20
 
     meta = extract_circular_metadata(sample_pdf, pages)
     assert meta.doc_id
@@ -144,7 +143,7 @@ def test_heuristic_indexing_and_catalog(tmp_path: Path):
     assert (tmp_path / "pageindex" / "corpus_tree.json").exists()
 
 
-def test_catalog_groups_topics_and_resolves_references(tmp_path: Path):
+def test_catalog_groups_circulars_by_topic(tmp_path: Path):
     catalog = PageIndexCatalog(tmp_path / "pageindex")
     base = CatalogEntry(
         doc_id="oc-56",
@@ -159,7 +158,6 @@ def test_catalog_groups_topics_and_resolves_references(tmp_path: Path):
         circular_number="NPCI/UPI/OC No. 200/2024-25",
         date="12 July 2024",
         subject="Single Block Multiple Debits",
-        references=["OC 056"],
     )
 
     catalog.save_catalog([base, addendum])
@@ -167,44 +165,11 @@ def test_catalog_groups_topics_and_resolves_references(tmp_path: Path):
     tree = json.loads(catalog.corpus_tree_path.read_text(encoding="utf-8"))
 
     assert "Mandate & recurring payments" in entries["oc-200"].topics
-    assert entries["oc-200"].related_doc_ids == ["oc-56"]
-    assert entries["oc-56"].related_doc_ids == ["oc-200"]
     assert any(
         child["node_type"] == "topic_group"
-        for year in tree["children"]
-        for child in year["children"]
+        for product in tree["children"]
+        for child in product["children"]
     )
-    catalog_text = catalog.format_for_llm([entries["oc-200"]])
-    assert "topics: Mandate & recurring payments" in catalog_text
-    assert "related circulars: NPCI/UPI/OC No. 56/2018-19" in catalog_text
-
-
-def test_topic_aliases_help_cpu_shortlisting(tmp_path: Path):
-    catalog = PageIndexCatalog(tmp_path / "pageindex")
-    entries = [
-        CatalogEntry(
-            doc_id="mandate",
-            filename="Circular 200.pdf",
-            circular_number="OC 200",
-            subject="Operational changes",
-            doc_description="Single Block Multiple Debits for UPI mandate transactions.",
-        )
-    ]
-    entries.extend(
-        CatalogEntry(
-            doc_id=f"unrelated-{index}",
-            filename=f"Circular {index + 1}.pdf",
-            circular_number=f"OC {index + 1}",
-            subject=f"Unrelated subject {index}",
-        )
-        for index in range(20)
-    )
-    catalog.save_catalog(entries)
-
-    shortlisted, confidence = catalog.shortlist("UPI AutoPay", limit=5)
-
-    assert shortlisted[0].doc_id == "mandate"
-    assert confidence > 0
 
 
 def test_catalog_migrates_existing_year_tree(tmp_path: Path):
@@ -232,32 +197,16 @@ def test_catalog_migrates_existing_year_tree(tmp_path: Path):
     entries = catalog.load_catalog()
 
     assert entries[0].topics == ["Authentication & security"]
-    assert json.loads(catalog.corpus_tree_path.read_text(encoding="utf-8"))["schema_version"] == 3
-
-
-def test_catalog_skips_ambiguous_circular_references(tmp_path: Path):
-    catalog = PageIndexCatalog(tmp_path / "pageindex")
-    source = CatalogEntry(
-        doc_id="source",
-        filename="OC 200.pdf",
-        circular_number="OC 200",
-        subject="Mandate amendment",
-        references=["OC 56"],
-    )
-    duplicate_refs = [
-        CatalogEntry(
-            doc_id=f"target-{year}",
-            filename=f"OC 56 {year}.pdf",
-            circular_number=f"OC 56/{year}",
-            subject="Earlier UPI circular",
-        )
-        for year in ("2018-19", "2020-21")
+    saved = json.loads(catalog.corpus_tree_path.read_text(encoding="utf-8"))
+    assert saved["schema_version"] == CATALOG_SCHEMA_VERSION
+    # Regrouped by product, topic and financial year; this circular has no date
+    # or year anywhere.
+    [product] = saved["children"]
+    [topic] = product["children"]
+    assert topic["title"] == "Authentication & security"
+    assert [group["title"] for group in topic["children"]] == [
+        "Circulars with no issue date or financial year found"
     ]
-
-    catalog.save_catalog([source] + duplicate_refs)
-    entries = {entry.doc_id: entry for entry in catalog.load_catalog()}
-
-    assert entries["source"].related_doc_ids == []
 
 
 def test_rupay_topics_use_product_specific_rules(tmp_path: Path):
@@ -313,7 +262,7 @@ def test_manifest_product_is_carried_to_index_task(tmp_path: Path):
     assert plan.tasks[0].product == "rupay"
 
 
-def test_end_to_end_llm_tree_and_two_stage_retrieval(tmp_path: Path):
+def test_end_to_end_llm_tree_and_library_navigation(tmp_path: Path):
     sample_pdf = _sample_pdf()
 
     cfg = PipelineConfig(
@@ -351,3 +300,4 @@ def test_end_to_end_llm_tree_and_two_stage_retrieval(tmp_path: Path):
     assert result.citations[0]["page_number"] == 1
     assert result.retrieval.selected_docs[0]["doc_id"] == doc_id
     assert result.retrieval.retrieved_nodes[0].node_id == "0001"
+    assert result.retrieval.reasoning_trace["navigation"]["products"] == ["upi"]

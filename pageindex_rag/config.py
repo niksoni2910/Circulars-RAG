@@ -48,15 +48,13 @@ class PageIndexConfig:
     """Configuration for PageIndex hierarchical tree construction."""
 
     max_pages_per_node: int = 5
-    max_tokens_per_node: int = 8000
     add_node_summary: bool = True
     add_doc_description: bool = True
-    toc_check_pages: int = 10
 
 
 @dataclass
 class RetrievalConfig:
-    """Configuration for two-stage vectorless reasoning retrieval."""
+    """Configuration for vectorless reasoning retrieval."""
 
     max_docs_to_retrieve: int = 4
     max_nodes_per_doc: int = 5
@@ -94,10 +92,8 @@ class PipelineConfig:
 
         indexing = PageIndexConfig(
             max_pages_per_node=int(os.getenv("MAX_PAGES_PER_NODE", "5")),
-            max_tokens_per_node=int(os.getenv("MAX_TOKENS_PER_NODE", "8000")),
             add_node_summary=os.getenv("ADD_NODE_SUMMARY", "true").lower() == "true",
             add_doc_description=os.getenv("ADD_DOC_DESCRIPTION", "true").lower() == "true",
-            toc_check_pages=int(os.getenv("TOC_CHECK_PAGES", "10")),
         )
 
         retrieval = RetrievalConfig(

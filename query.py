@@ -9,7 +9,6 @@ Usage:
 """
 
 import argparse
-import json
 import logging
 import sys
 from pathlib import Path
@@ -37,12 +36,14 @@ def print_result(result, show_trace: bool = False) -> None:
         print("\n" + "-" * 72)
         print("PAGEINDEX REASONING TRACE (Vectorless)")
         print("-" * 72)
-        print("Stage 1 (Catalog Routing):")
-        print("  Thinking:", result.retrieval.reasoning_trace.get("stage1_thinking", ""))
+        navigation = result.retrieval.reasoning_trace.get("navigation", {})
+        print("Navigation (agents.md guides):")
+        for step in navigation.get("steps", []):
+            print(f"  {step['guide']}: {', '.join(step['chosen']) or 'nothing chosen'} -> {step['reason']}")
         for d in result.retrieval.selected_docs:
             print(f"  Selected: {d['doc_id']} -> {d.get('reason', '')}")
 
-        print("\nStage 2 (Tree Search):")
+        print("\nTree search (PageIndex sections):")
         for node in result.retrieval.retrieved_nodes:
             print(
                 f"  [{node.circular_number or node.filename}] "
@@ -56,7 +57,7 @@ def print_result(result, show_trace: bool = False) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Query NPCI circulars using PageIndex vectorless RAG.")
     parser.add_argument("question", nargs="?", help="Question to ask (omit for interactive mode)")
-    parser.add_argument("--show-trace", action="store_true", help="Print Stage 1 & Stage 2 reasoning trace")
+    parser.add_argument("--show-trace", action="store_true", help="Print the navigation and tree-search trace")
     parser.add_argument("--json", action="store_true", help="Output full QueryResult as JSON")
     parser.add_argument("--verbose", action="store_true", help="Enable debug logging")
     args = parser.parse_args()

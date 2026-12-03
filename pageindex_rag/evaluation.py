@@ -4,9 +4,10 @@ Each question names the circular(s) and page(s) that hold its answer, and the
 facts the answer must state. Stages are scored separately so a failure can be
 traced to the stage that caused it:
 
-- Stage 1a (CPU shortlist): an expected circular is among the shortlisted ones.
-- Stage 1 (document selection): an expected circular is among the selected ones.
-- Stage 2 (tree search): a selected tree node covers an expected page.
+- Navigation: the topics the agents.md guides led to hold an expected circular
+  (or the question named it by number).
+- Selection: an expected circular is among those chosen from the topic guides.
+- Tree search: a selected tree node covers an expected page.
 - Context: an expected page survived the page cap and reached the answer step.
 - Answer: every required fact appears in the answer.
 - Citation: a citation points to an expected circular and page.
@@ -156,22 +157,11 @@ def _first_rank(doc_ids: Sequence[str], expected: Set[str]) -> Optional[int]:
     return None
 
 
-def score_shortlist(
-    question: EvalQuestion, shortlisted_ids: Sequence[str], confidence: float
-) -> Dict[str, Any]:
-    """Score the CPU shortlist. Below 0.25 confidence the retriever ignores it."""
-    rank = _first_rank(shortlisted_ids, question.expected_doc_ids)
-    return {
-        "shortlist_hit": rank is not None,
-        "shortlist_rank": rank,
-        "shortlist_confidence": round(confidence, 3),
-        "shortlist_used": confidence >= 0.25,
-    }
-
-
 def score_retrieval(question: EvalQuestion, retrieval: RetrievalResult) -> Dict[str, Any]:
-    """Score Stage 1 document selection, Stage 2 tree search and the page context."""
+    """Score navigation, circular selection, tree search and the page context."""
     selected_ids = [doc.get("doc_id", "") for doc in retrieval.selected_docs]
+    navigation = retrieval.reasoning_trace.get("navigation", {})
+    candidates = set(navigation.get("candidate_doc_ids", []))
     stage1_rank = _first_rank(selected_ids, question.expected_doc_ids)
 
     expected_pages = question.expected_pages
@@ -182,7 +172,15 @@ def score_retrieval(question: EvalQuestion, retrieval: RetrievalResult) -> Dict[
     }
     context_pages = {(item["doc_id"], item["page_number"]) for item in retrieval.pages_context}
 
+    recall_at_5 = bool(set(selected_ids[:5]) & question.expected_doc_ids)
+    recall_at_10 = bool(set(selected_ids[:10]) & question.expected_doc_ids)
+    precision_at_5 = (
+        len(set(selected_ids[:5]) & question.expected_doc_ids) / min(5, len(selected_ids[:5]))
+        if selected_ids else 0.0
+    )
     return {
+        "navigation_topics": navigation.get("topics", []),
+        "navigation_hit": bool(candidates & question.expected_doc_ids),
         "selected_doc_ids": selected_ids,
         "stage1_hit": stage1_rank is not None,
         "stage1_rank": stage1_rank,
@@ -190,6 +188,10 @@ def score_retrieval(question: EvalQuestion, retrieval: RetrievalResult) -> Dict[
         "context_hit": bool(context_pages & expected_pages),
         "retrieved_pages": sorted(f"{doc_id}#p{page}" for doc_id, page in node_pages),
         "context_page_count": len(context_pages),
+        "mrr": (1.0 / stage1_rank) if stage1_rank else 0.0,
+        "recall_at_5": recall_at_5,
+        "recall_at_10": recall_at_10,
+        "precision_at_5": round(precision_at_5, 3),
     }
 
 
@@ -202,20 +204,25 @@ def score_answer(question: EvalQuestion, result: QueryResult) -> Dict[str, Any]:
         wordings[0] for wordings in question.must_include if not contains_fact(result.answer, wordings)
     ]
     cited = {(c.get("doc_id", ""), c.get("page_number")) for c in result.citations}
+    expected_citations = cited & question.expected_pages
     return {
         "answer_generated": generated,
         "answer_correct": (generated and not missing) if question.must_include else None,
         "missing_facts": missing,
-        "citation_hit": bool(cited & question.expected_pages),
+        "citation_hit": bool(expected_citations),
+        "citation_precision": round(len(expected_citations) / len(cited), 3) if cited else 0.0,
+        "citation_coverage": round(
+            len(expected_citations) / len(question.expected_pages), 3
+        ) if question.expected_pages else 0.0,
         "answer": result.answer,
         "elapsed_seconds": result.elapsed_seconds,
     }
 
 
 _RATE_KEYS = (
-    ("shortlist_hit", "Stage 1a  CPU shortlist contains a source"),
-    ("stage1_hit", "Stage 1   selected circulars include a source"),
-    ("stage2_hit", "Stage 2   tree search reached an expected page"),
+    ("navigation_hit", "Navigate  chosen topics hold a source"),
+    ("stage1_hit", "Select    chosen circulars include a source"),
+    ("stage2_hit", "Tree      tree search reached an expected page"),
     ("context_hit", "Context   expected page reached the answer step"),
     ("answer_generated", "Answer    LLM produced an answer (no page dump)"),
     ("answer_correct", "Answer    states every required fact"),
@@ -237,6 +244,13 @@ def summarize(results: List[Dict[str, Any]]) -> Dict[str, Any]:
                 "rate": round(hits / len(values), 3),
             }
     ranks = [r["stage1_rank"] for r in results if r.get("stage1_rank")]
+    for key in (
+        "mrr", "recall_at_5", "recall_at_10",
+        "precision_at_5", "citation_precision", "citation_coverage",
+    ):
+        values = [r[key] for r in results if r.get(key) is not None]
+        if values:
+            summary[key] = round(sum(values) / len(values), 3)
     if ranks:
         summary["stage1_mean_rank_when_hit"] = round(sum(ranks) / len(ranks), 2)
     return summary

@@ -1,7 +1,7 @@
 """Topic labels and search terms for NPCI circular routing."""
 
 import re
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, Iterable, List, Tuple
 
 
 UPI_TOPIC_KEYWORDS: Dict[str, Tuple[str, ...]] = {
@@ -153,15 +153,6 @@ def classify_topics(*texts: str, product: str = "upi") -> List[str]:
         if any(f" {_normalize(keyword)} " in normalized for keyword in keywords)
     ]
     return matched or [f"General {product.upper()}"]
-
-
-def topic_search_terms(topics: Iterable[str]) -> List[str]:
-    """Return canonical topic names and their aliases for lexical routing."""
-    terms = []
-    for topic in topics:
-        terms.append(topic)
-        terms.extend(TOPIC_KEYWORDS.get(topic, ()))
-    return terms
 
 
 def sort_topics(topics: Iterable[str]) -> List[str]:

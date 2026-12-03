@@ -13,6 +13,7 @@ Usage:
     python batch_index.py             # sync with circulars/manifest.csv
     python batch_index.py --input-dir test_files
     python batch_index.py --limit 10 --workers 4
+    python batch_index.py --records 3785,666   # only these manifest ids
     python batch_index.py --no-llm   # Fast offline heuristic tree indexing
 """
 
@@ -43,6 +44,9 @@ def find_pdfs(folder: Path) -> List[Path]:
 def run_sync(pipeline: CircularsRAGPipeline, manifest: Path, args) -> int:
     catalog = pipeline.catalog
     plan = plan_sync(catalog, manifest, args.include_withdrawn, args.force)
+    if args.records:
+        wanted = {r.strip() for r in args.records.split(",") if r.strip()}
+        plan.tasks = [t for t in plan.tasks if t.record_id in wanted]
     builds = [t for t in plan.tasks if t.action == "build"]
     others = [t for t in plan.tasks if t.action != "build"]
     if args.limit is not None:
@@ -64,6 +68,8 @@ def run_sync(pipeline: CircularsRAGPipeline, manifest: Path, args) -> int:
             print(f"  ? {entry.filename}")
     for pdf in plan.missing_files:
         print(f"  MISSING FILE {pdf}")
+    for archive in plan.empty_archives:
+        print(f"  NO PDF IN ZIP {archive}")
 
     if args.dry_run:
         for task in others + builds:
@@ -74,6 +80,9 @@ def run_sync(pipeline: CircularsRAGPipeline, manifest: Path, args) -> int:
     if (plan.tasks or plan.withdrawn) and catalog.corpus_tree_path.exists():
         shutil.copy2(catalog.corpus_tree_path, catalog.corpus_tree_path.with_suffix(".json.bak"))
     catalog.remove_documents(e.doc_id for e in plan.withdrawn)
+    filled = catalog.fill_from_manifest(plan.year_labels, plan.archives)
+    if filled:
+        print(f"Financial year or zip download added from the manifest to {filled} catalog entries")
 
     lock = threading.Lock()
 
@@ -89,8 +98,14 @@ def run_sync(pipeline: CircularsRAGPipeline, manifest: Path, args) -> int:
         else:
             tree = catalog.load_document_tree(task.doc_id)
         tree.metadata.product = task.product
+        # Used only when the circular's own number and date show no financial year.
+        tree.metadata.financial_year = task.year_label
+        tree.metadata.archive = task.archive
+        # A newly built circular is placed in topics by reading the agents.md guides;
+        # reused or restored ones keep the topics they had.
+        routed = pipeline.place_topics(tree) if task.action == "build" and use_llm is not False else None
         with lock:
-            catalog.save_document_tree(tree)
+            catalog.save_document_tree(tree, routed_topics=routed)
             # Old versions go only once the replacement is saved.
             catalog.remove_documents(task.old_doc_ids)
         return task.action
@@ -111,7 +126,47 @@ def run_sync(pipeline: CircularsRAGPipeline, manifest: Path, args) -> int:
     stats = pipeline.get_stats()
     print(f"\nAdded or updated: {done} | Removed (withdrawn): {len(plan.withdrawn)} | Failed: {failed}")
     print(f"Catalog total: {stats['total_indexed']} circulars ({stats['total_pages']} pages)")
-    return 1 if failed or plan.missing_files else 0
+    return 1 if failed or plan.missing_files or plan.empty_archives else 0
+
+
+def add_topics(current: List[str], placed: List[str]) -> List[str]:
+    """A circular's topics after placing it again: the ones it had, then any new ones.
+
+    Placing again only adds topics. A changed guide makes the model reconsider every
+    circular, and a topic dropped that way stops questions from finding a circular
+    they found before.
+    """
+    return list(current) + [topic for topic in placed if topic not in current]
+
+
+def place_all_topics(pipeline, fresh: bool = False) -> int:
+    """Place every indexed circular in topics by reading the agents.md guides.
+
+    The topics chosen are added to the ones a circular has; with fresh, they
+    replace them.
+    """
+    if not pipeline.config.llm.is_configured:
+        print("--place-topics needs the LLM (see .env).")
+        return 1
+    catalog = pipeline.catalog
+    if catalog.corpus_tree_path.exists():
+        shutil.copy2(catalog.corpus_tree_path, catalog.corpus_tree_path.with_suffix(".json.bak"))
+    entries = catalog.load_catalog()
+    changed = 0
+    for n, entry in enumerate(entries, 1):
+        topics = pipeline.retriever.navigator.place(
+            entry.product, entry.circular_number, entry.subject, entry.doc_description
+        )
+        print(f"[{n}/{len(entries)}] {entry.filename}: {'; '.join(topics) or 'no choice, topics kept'}")
+        if topics and not fresh:
+            topics = add_topics(entry.routed_topics, topics)
+        if topics and topics != entry.routed_topics:
+            entries[n - 1] = entry.model_copy(update={"routed_topics": topics})
+            changed += 1
+    catalog.save_catalog(entries)
+    print(f"Topics changed for {changed} of {len(entries)} circulars "
+          f"(previous corpus tree: {catalog.corpus_tree_path.with_suffix('.json.bak').name}).")
+    return 0
 
 
 def main() -> None:
@@ -124,6 +179,15 @@ def main() -> None:
     parser.add_argument("--workers", type=int, default=1, help="Number of concurrent indexing workers")
     parser.add_argument("--dry-run", action="store_true", help="Sync mode: show changes without making them")
     parser.add_argument("--include-withdrawn", action="store_true", help="Sync mode: keep withdrawn circulars searchable")
+    parser.add_argument("--records", default=None,
+                        help="Sync mode: index or restore only these manifest ids, e.g. 3785,666 "
+                             "(withdrawn circulars are still removed)")
+    parser.add_argument("--place-topics", action="store_true",
+                        help="Place every indexed circular in topics by reading the library's "
+                             "agents.md guides (one LLM call each), then exit. Topics are added "
+                             "to the ones a circular has, never removed")
+    parser.add_argument("--fresh-topics", action="store_true",
+                        help="With --place-topics: replace each circular's topics instead of adding")
     parser.add_argument("--verbose", action="store_true", help="Enable debug logging")
     args = parser.parse_args()
 
@@ -134,6 +198,8 @@ def main() -> None:
     )
 
     pipeline = create_pipeline(input_dir=args.input_dir, output_dir=args.output_dir)
+    if args.place_topics:
+        sys.exit(place_all_topics(pipeline, fresh=args.fresh_topics))
     input_folder = pipeline.config.input_dir
     if not input_folder.is_absolute():
         input_folder = PROJECT_ROOT / input_folder
@@ -141,8 +207,8 @@ def main() -> None:
     manifest = input_folder / MANIFEST_NAME
     if args.input_dir is None and manifest.exists():
         sys.exit(run_sync(pipeline, manifest, args))
-    if args.dry_run or args.include_withdrawn:
-        parser.error("--dry-run and --include-withdrawn only apply when syncing with manifest.csv")
+    if args.dry_run or args.include_withdrawn or args.records:
+        parser.error("--dry-run, --include-withdrawn and --records only apply when syncing with manifest.csv")
 
     pdfs = find_pdfs(input_folder)
     if not pdfs:
@@ -176,8 +242,9 @@ def main() -> None:
         if not args.force and pipeline.catalog.has_document(doc_id):
             return "skipped"
         tree = pipeline.indexer.build_from_pdf(pdf_path, use_llm=use_llm)
+        routed = pipeline.place_topics(tree) if use_llm is not False else None
         with catalog_lock:
-            pipeline.catalog.save_document_tree(tree)
+            pipeline.catalog.save_document_tree(tree, routed_topics=routed)
         return f"ok ({len(tree.pages)}p, {len(tree.structure)} root nodes)"
 
     if args.workers <= 1:
