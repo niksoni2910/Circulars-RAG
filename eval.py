@@ -132,11 +132,15 @@ def _check_sources(rag, questions) -> int:
     """Report required facts that are not on any expected page of the indexed text."""
     trees = {}
 
-    def page_text(doc_id: str, page: int) -> str:
+    def page_obj(doc_id: str, page: int):
         if doc_id not in trees:
             trees[doc_id] = rag.catalog.load_document_tree(doc_id)
         found = trees[doc_id].get_pages_text(page, page)
-        return found[0].text if found else ""
+        return found[0] if found else None
+
+    def page_text(doc_id: str, page: int) -> str:
+        found = page_obj(doc_id, page)
+        return found.text if found else ""
 
     # Questions tagged "ocr_symbol" state the fact as printed in the PDF, while the
     # indexed text garbles it (e.g. the rupee sign read as "2"). They are listed
@@ -151,6 +155,14 @@ def _check_sources(rag, questions) -> int:
         flagged += not is_known
         label = "known OCR difference" if is_known else "NOT FOUND"
         print(f"{question.id}: {label} on expected pages: {', '.join(missing)}")
+        page_warnings = sorted({
+            f"{doc_id}#p{pg}: {', '.join(obj.extraction_warnings)}"
+            for doc_id, pg in sorted(question.expected_pages)
+            for obj in [page_obj(doc_id, pg)]
+            if obj and obj.extraction_warnings
+        })
+        for warning in page_warnings:
+            print(f"    extraction warning: {warning}")
         if question.notes:
             print(f"    note: {question.notes}")
     ok = len(questions) - flagged - known

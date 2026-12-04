@@ -18,7 +18,7 @@ from pageindex_rag.models import DocumentTree, RetrievalResult, QueryResult
 from pageindex_rag.tree_indexer import PageIndexTreeBuilder
 from pageindex_rag.catalog import PageIndexCatalog
 from pageindex_rag.retriever import VectorlessRetriever
-from pageindex_rag.answerer import GroundedAnswerer
+from pageindex_rag.answerer import ANSWER_FALLBACK_PREFIX, GroundedAnswerer, is_abstention_or_insufficient
 from pageindex_rag.pdf_extractor import make_doc_id
 from pageindex_rag.topics import infer_product, normalize_product
 
@@ -123,6 +123,15 @@ class CircularsRAGPipeline:
         start = time.time()
         retrieval = self.retrieve(question)
         answer_text, citations = self.answerer.answer(question, retrieval)
+        if (
+            self.config.retrieval.enable_targeted_retry
+            and not answer_text.startswith(ANSWER_FALLBACK_PREFIX)
+            and (not retrieval.pages_context or is_abstention_or_insufficient(answer_text))
+        ):
+            retried = self.retriever.retry_retrieve(question, retrieval)
+            if retried and retried.pages_context:
+                retrieval = retried
+                answer_text, citations = self.answerer.answer(question, retrieval)
         elapsed = round(time.time() - start, 2)
 
         return QueryResult(
@@ -142,6 +151,9 @@ class CircularsRAGPipeline:
             "llm_indexed": sum(1 for e in entries if e.indexing_mode == "llm"),
             "heuristic_indexed": sum(1 for e in entries if e.indexing_mode == "heuristic"),
             "total_pages": sum(e.page_count for e in entries),
+            "ocr_pages": sum(e.ocr_page_count for e in entries),
+            "tables_extracted": sum(e.table_count for e in entries),
+            "flagged_circulars": sum(1 for e in entries if e.flagged_pages),
             "catalog_path": str(self.catalog.catalog_path),
         }
 

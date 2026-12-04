@@ -64,7 +64,7 @@ Querying (query.py / pipeline.py):
   index (section titles and summaries of every circular), and picks from the
   circulars found there that it has not chosen. A circular named by number in
   the question ("OC 39") is taken directly, before these. A yearly document is
-  read in the year the question names, else its newest year. Each chosen
+  read in the year the question names, if it names one. Each chosen
   circular brings up to two circulars linked to it by number: its addenda, or
   the circular it amends.
     │
@@ -162,10 +162,16 @@ neither is an addendum, and their title words mostly agree, naming the same
 annexure letter and card variant. The current catalog has 60 documents in a
 series.
 
-At retrieval, a chosen document of a series is replaced by the year the
-question names ("in FY 2025-26"), or by the newest year when it names none. Two
-chosen years of one document become one, which frees the other's slot. The
-older years are still read when a question names their year.
+At retrieval, when the question names a year ("in FY 2025-26"), a chosen
+document of a series is replaced by that year's document, and two chosen years
+of one document become one, which frees the other's slot. When it names no year,
+the choice is left as it is: reading the newest year instead lost an answer in
+the evaluation, because the newest FAQ's tree names no benefit table while an
+older one's does (see [Results](#results)).
+
+Two copies of one circular (the same product, number and subject, indexed from
+two downloads; five circulars in the current catalog, OC 234 of 2026-27 among
+them) are read once.
 
 **Addenda are read with the circular they amend.** The catalog links circulars
 by number (`link_addenda` in `catalog.py`, recomputed on every save, no LLM
@@ -859,8 +865,10 @@ can get a new `doc_id` or different page text.
 The 52 questions with gemma4:e4b at an 8192-token context, December 2026. All
 366 circulars are placed in topics by the LLM. Columns, newest first:
 
-- **Current**: default routing rules in the guides, placement that only adds
-  topics, summary lines of up to 420 characters in the topic guides, and
+- **Current**: subtopics for the two longest topics, the term index, titled
+  page-range sections and yearly series, on top of the column after it.
+- **Addendum links**: default routing rules in the guides, placement that only
+  adds topics, summary lines of up to 420 characters in the topic guides, and
   addenda read with the circular they amend.
 - **No links**: the same, without the addendum links.
 - **Rules only**: the rules, after placing every circular again from scratch,
@@ -869,17 +877,17 @@ The 52 questions with gemma4:e4b at an 8192-token context, December 2026. All
 - **BM25, two stages** and **BM25, single stage**: earlier designs with a BM25
   shortlist over the page text, since removed.
 
-| Measure | Current | No links | Rules only | No rules | BM25, two stages | BM25, single stage |
-| --- | --- | --- | --- | --- | --- | --- |
-| Chosen topics hold a source | 51/52 | 51/52 | 48/52 | 45/52 | (no topics) | (no topics) |
-| Chosen circulars include a source | 50/52 | 50/52 | 42/52 | 38/52 | 50/52 | 47/52 |
-| Sections reached an expected page | 46/52 | 46/52 | 38/52 | 35/52 | 46/52 | 42/52 |
-| Expected page reached the answer step | 46/52 | 45/52 | 38/52 | 34/52 | 47/52 | 43/52 |
-| Correct answers | **50/52** | 49/52 | 42/52 | 38/52 | **51/52** | 48/52 |
-| Cites an expected circular and page | 46/52 | 45/52 | 38/52 | 34/52 | 47/52 | 43/52 |
-| Chosen circulars MRR / Recall@5 / Precision@5 | 0.846 / 0.962 / 0.549 | 0.846 / 0.962 / 0.570 | 0.707 / 0.808 / 0.530 | 0.625 / 0.731 / 0.497 | 0.905 / 0.962 / 0.510 | 0.894 / 0.904 / 0.809 |
-| Citation precision / coverage | 0.388 / 0.832 | 0.397 / 0.806 | 0.393 / 0.683 | 0.338 / 0.619 | 0.415 / 0.840 | 0.663 / 0.740 |
-| Seconds per question, mean / median / max | 4.5 / 4.4 / 9.2 | 4.4 / 4.2 / 12.0 | 3.5 | 3.3 | 3.9 / 3.5 / 20.2 | 2.5 / 2.0 / 7.2 |
+| Measure | Current | Addendum links | No links | Rules only | No rules | BM25, two stages | BM25, single stage |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Chosen topics (and the term index) hold a source | **52/52** | 51/52 | 51/52 | 48/52 | 45/52 | (no topics) | (no topics) |
+| Chosen circulars include a source | 49/52 | 50/52 | 50/52 | 42/52 | 38/52 | 50/52 | 47/52 |
+| Sections reached an expected page | 46/52 | 46/52 | 46/52 | 38/52 | 35/52 | 46/52 | 42/52 |
+| Expected page reached the answer step | 46/52 | 46/52 | 45/52 | 38/52 | 34/52 | 47/52 | 43/52 |
+| Correct answers | **50/52** | **50/52** | 49/52 | 42/52 | 38/52 | **51/52** | 48/52 |
+| Cites an expected circular and page | 46/52 | 46/52 | 45/52 | 38/52 | 34/52 | 47/52 | 43/52 |
+| Chosen circulars MRR / Recall@5 / Precision@5 | 0.875 / 0.942 / 0.477 | 0.846 / 0.962 / 0.549 | 0.846 / 0.962 / 0.570 | 0.707 / 0.808 / 0.530 | 0.625 / 0.731 / 0.497 | 0.905 / 0.962 / 0.510 | 0.894 / 0.904 / 0.809 |
+| Citation precision / coverage | 0.367 / 0.822 | 0.388 / 0.832 | 0.397 / 0.806 | 0.393 / 0.683 | 0.338 / 0.619 | 0.415 / 0.840 | 0.663 / 0.740 |
+| Seconds per question, mean / median / max | 5.0 / 4.8 / 13.3 | 4.5 / 4.4 / 9.2 | 4.4 / 4.2 / 12.0 | 3.5 | 3.3 | 3.9 / 3.5 / 20.2 | 2.5 / 2.0 / 7.2 |
 
 A first version of the navigation, with keyword topics and the BM25 shortlist
 inside each topic, gave 40/52 correct answers.
@@ -905,16 +913,30 @@ inside each topic, gave 40/52 correct answers.
   OC 94A first and OC 94 fourth, and OC 94's page did not fit the answer step.
   The link now places OC 94 right after 94A, and the answer is correct. No
   other answer changed.
+- **Subtopics, term index, titled sections, yearly series.** Every question now
+  reaches a source: the masking question, still sent to the limits topic, finds
+  OC 57 and OC 234 through the term index. Correct answers stay at 50/52; the
+  same two questions are wrong (below). Two measures dropped without a wrong
+  answer: the one-limb question now reads two newer insurance FAQs that hold
+  the same benefit table but are not in its expected list, and the
+  term-index circulars lower Precision@5. Each question costs two more LLM
+  calls (half a second more on average). A first run that read the newest year
+  of a yearly document whenever the question named none got 49/52: the newest
+  FAQ's tree names no benefit table, so the hearing-loss answer was lost. The
+  series now change the year only when the question names one.
 
 On the 45 questions the rules were not written for, correct answers went from
-38 (no rules) to 36 (rules only) to 42 (no links) to 43 (current).
+38 (no rules) to 36 (rules only) to 42 (no links) to 43 (addendum links and
+current).
 
 **The 2 wrong answers:**
 
-- **Account-number masking.** The question went to "Limits & transaction
-  categories" only; its circular (OC 57, "Changes in PSP & Customer
-  communication to prevent fraudulent transactions") is under authentication,
-  onboarding and branding. The subject does not mention masking.
+- **Account-number masking.** The question goes to "Limits & transaction
+  categories", where OC 57 ("Changes in PSP & Customer communication to prevent
+  fraudulent transactions") is not listed. The term index finds OC 57 and the
+  newer OC 234 ("Safeguarding User Information in UPI"), and the LLM picks OC
+  234, but its page 2 ("Account Number: Last 4 digits visible") does not fit
+  the answer step behind the four limits circulars chosen first.
 - **RGCS spec version for BIN files 91/92.** The right circular was chosen and
   tree search reached the expected page, but it did not fit the answer step:
   other chosen circulars' pages came first and used the context (see the page

@@ -379,6 +379,9 @@ class PageIndexCatalog:
             page_count=tree.metadata.page_count,
             doc_description=tree.metadata.doc_description,
             indexing_mode=tree.indexing_mode,
+            ocr_page_count=tree.metadata.ocr_page_count,
+            table_count=tree.metadata.table_count,
+            flagged_pages=list(tree.metadata.flagged_pages),
         )
 
         entries = {e.doc_id: e for e in self.load_catalog()}

@@ -3,11 +3,26 @@
 import json
 from typing import Any, Dict, List
 
-from pageindex_rag.answerer import ANSWER_FALLBACK_PREFIX, GroundedAnswerer, format_page_block
-from pageindex_rag.config import PipelineConfig
+from pageindex_rag.answerer import (
+    ABSTENTION_PREFIX,
+    ANSWER_FALLBACK_PREFIX,
+    GroundedAnswerer,
+    extract_cited_pages,
+    format_page_block,
+)
+from pageindex_rag.catalog import PageIndexCatalog
+from pageindex_rag.config import LLMConfig, PipelineConfig
 from pageindex_rag.evaluation import EvalQuestion, score_answer
-from pageindex_rag.models import QueryResult, RetrievalResult
-from pageindex_rag.retriever import fit_pages, fit_skeleton
+from pageindex_rag.models import (
+    CircularMetadata,
+    DocumentTree,
+    PageContent,
+    PageNode,
+    QueryResult,
+    RetrievalResult,
+)
+from pageindex_rag.retriever import VectorlessRetriever, fit_pages, fit_skeleton
+from pipeline import CircularsRAGPipeline
 
 
 # --- keeping prompts inside the context window ------------------------------------
@@ -89,3 +104,76 @@ def test_page_dump_is_not_scored_as_a_correct_answer():
     scored = score_answer(question, dump)
     assert scored["answer_generated"] is False
     assert scored["answer_correct"] is False
+
+
+def test_extract_cited_pages_returns_only_cited_context_pages():
+    pages = [_page("a", 1, 50), _page("a", 2, 50), _page("b", 1, 50)]
+    valid, invalid = extract_cited_pages("Limit is 100 [A, p. 2]. Missing [Z, p. 9].", pages)
+    assert [(c["doc_id"], c["page_number"]) for c in valid] == [("a", 2)]
+    assert invalid == ["[Z, p. 9]"]
+
+
+def test_answerer_repairs_invalid_citation_once_and_strips_remaining():
+    class _RepairingLLM:
+        def __init__(self):
+            self.calls = 0
+
+        def chat(self, messages: List[Dict[str, str]], **kwargs: Any) -> str:
+            self.calls += 1
+            if self.calls == 1:
+                return "Fact [A, p. 9]."  # p. 9 is not in context
+            return "Fact [A, p. 1]. Still bad [NOPE, p. 4]."
+
+    pages = [_page("a", 1, 50), _page("b", 1, 50)]
+    retrieval = RetrievalResult(query="q", pages_context=pages)
+    llm = _RepairingLLM()
+    answer, citations = GroundedAnswerer(PipelineConfig(), llm).answer("q", retrieval)
+
+    assert llm.calls == 2
+    assert answer == "Fact [A, p. 1]. Still bad."
+    assert [(c["doc_id"], c["page_number"]) for c in citations] == [("a", 1)]
+
+
+def test_pipeline_query_performs_single_targeted_retry_on_abstention(tmp_path):
+    cfg = PipelineConfig(
+        llm=LLMConfig(api_key="k", base_url="http://localhost:1/v1", model_name="m"),
+        output_dir=tmp_path / "pageindex",
+    )
+    catalog = PageIndexCatalog(cfg.output_dir)
+    for doc_id, circ, title, text in [
+        ("wrong", "OC 1", "General Limits", "Transaction cap is Rs 1,00,000."),
+        ("mask", "OC 57", "Account Number Masking Protocol", "Display only the last 4 digits."),
+    ]:
+        meta = CircularMetadata(doc_id=doc_id, filename=f"{doc_id}.pdf", product="upi",
+                                circular_number=circ, subject=title, page_count=1)
+        node = PageNode(node_id="0001", title=title, start_index=1, end_index=1, summary=text)
+        catalog.save_document_tree(DocumentTree(metadata=meta, structure=[node],
+                                                pages=[PageContent(page_number=1, text=text)]))
+
+    class _RetryLLM:
+        def __init__(self):
+            self.answer_calls = 0
+
+        def chat(self, messages: List[Dict[str, str]], **kwargs: Any) -> str:
+            self.answer_calls += 1
+            user = messages[-1]["content"]
+            if "Display only the last 4 digits" in user:
+                return "Apps may display only the last 4 digits [OC 57, p. 1]."
+            return f"{ABSTENTION_PREFIX} Account number masking is missing."
+
+    rag = CircularsRAGPipeline(config=cfg)
+    llm = _RetryLLM()
+    rag.llm = llm
+    rag.retriever.llm = llm
+    rag.answerer.llm = llm
+    rag.retriever.navigator.route = lambda q: type("R", (), {"products": ["upi"], "topics": [], "steps": []})()
+    rag.retriever.navigator.index_terms = lambda q: ["account number masking"]
+    rag.retriever.navigator.choose_circulars = lambda q, r, m, idx: (["wrong"], [])
+    rag.retriever._search_document_tree = lambda q, tree: ([{"node_id": "0001", "reason": "matched"}], "ok")
+
+    result = rag.query("How many digits of the account number may apps display?")
+
+    assert "last 4 digits" in result.answer
+    assert [(c["doc_id"], c["page_number"]) for c in result.citations] == [("mask", 1)]
+    assert result.retrieval.reasoning_trace["targeted_retry"]["added_doc_ids"] == ["mask"]
+    assert llm.answer_calls == 2

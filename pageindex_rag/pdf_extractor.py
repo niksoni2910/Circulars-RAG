@@ -63,6 +63,97 @@ def make_doc_id(pdf_path: Path) -> str:
 
 
 _MONTHS = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*"
+_SUSPECT_OCR_CURRENCY_RE = re.compile(
+    r"(?:\b(?:from|to|rs\.?|inr|limit|cap|up\s+to|of)\s+[2Z]\d{1,3}(?:,\d{3})+(?:/-)?\b|\b[2Z]\d{1,2},\d{3}/-)",
+    re.IGNORECASE,
+)
+_ALLOWED_SYMBOL_RE = re.compile(r"[^\w.,;:%₹/\-()\[\]|'\"&+@]")
+
+
+def _format_table_markdown(raw_rows: List[List[Any]]) -> str:
+    """Convert extracted table cells into a clean Markdown table, or '' if trivial."""
+    if not raw_rows:
+        return ""
+    width = max((len(row) for row in raw_rows), default=0)
+    if width < 2:
+        return ""
+    rows: List[List[str]] = []
+    for raw in raw_rows:
+        cells = [" ".join(str(c or "").split()).replace("|", r"\|") for c in raw]
+        cells.extend([""] * (width - len(cells)))
+        if any(cells):
+            rows.append(cells)
+    if len(rows) < 2:
+        return ""
+    kept_cols = [col for col in range(width) if any(row[col] for row in rows)]
+    if len(kept_cols) < 2:
+        return ""
+    trimmed = [[row[col] for col in kept_cols] for row in rows]
+    header = "| " + " | ".join(trimmed[0]) + " |"
+    divider = "| " + " | ".join("---" for _ in kept_cols) + " |"
+    body = ["| " + " | ".join(row) + " |" for row in trimmed[1:]]
+    return "\n".join([header, divider, *body])
+
+
+def _extract_page_text_with_tables(page: Any) -> Tuple[str, int]:
+    """Extract page text, replacing native PDF tables with Markdown tables in reading order."""
+    raw_text = (page.get_text("text") or "").strip()
+    if len(raw_text) < 30:
+        return raw_text, 0
+
+    try:
+        raw_tables = page.find_tables().tables
+    except Exception:
+        return raw_text, 0
+
+    tables: List[Tuple[Any, str]] = []
+    for table in raw_tables:
+        try:
+            md = _format_table_markdown(table.extract())
+        except Exception:
+            continue
+        if md:
+            tables.append((pymupdf.Rect(table.bbox), md))
+    if not tables:
+        return raw_text, 0
+
+    items: List[Tuple[float, float, str]] = []
+    for block in page.get_text("blocks"):
+        if len(block) < 7 or block[6] != 0:
+            continue
+        block_text = re.sub(r"[ \t]+\n", "\n", str(block[4])).strip()
+        if not block_text:
+            continue
+        rect = pymupdf.Rect(block[:4])
+        area = max(rect.get_area(), 1e-6)
+        if any(rect.intersects(trect) and (rect & trect).get_area() / area > 0.5 for trect, _ in tables):
+            continue
+        items.append((float(block[1]), float(block[0]), block_text))
+
+    for trect, md in tables:
+        items.append((float(trect.y0), float(trect.x0), md))
+
+    items.sort(key=lambda item: (item[0], item[1]))
+    return "\n\n".join(item[2] for item in items), len(tables)
+
+
+def detect_page_warnings(text: str, ocr_used: bool = False, ocr_failed: bool = False) -> List[str]:
+    """Flag sparse pages, OCR failures, and likely OCR misreadings of currency/symbols."""
+    warnings: List[str] = []
+    if ocr_failed:
+        warnings.append("ocr_failed")
+    stripped = (text or "").strip()
+    if len(stripped) < 30:
+        warnings.append("sparse_text")
+    if ocr_used and stripped:
+        if _SUSPECT_OCR_CURRENCY_RE.search(stripped):
+            warnings.append("suspect_ocr_currency")
+        non_ws = re.sub(r"\s+", "", stripped)
+        if len(non_ws) >= 40:
+            noisy = len(_ALLOWED_SYMBOL_RE.findall(non_ws))
+            if noisy / len(non_ws) > 0.12:
+                warnings.append("high_garble_ratio")
+    return warnings
 
 
 def clean_ocr_text(text: str) -> str:
@@ -104,7 +195,9 @@ def extract_pdf_pages(pdf_path: Path, ocr_dpi: int = 300) -> Tuple[List[PageCont
     with pymupdf.open(str(pdf_path)) as doc:
         toc = doc.get_toc(simple=True) or []
         for idx, page in enumerate(doc, start=1):
-            raw_text = (page.get_text("text") or "").strip()
+            raw_text, table_count = _extract_page_text_with_tables(page)
+            ocr_used = False
+            ocr_failed = False
             if len(raw_text) < 30:
                 try:
                     with _OCR_LOCK:
@@ -112,8 +205,12 @@ def extract_pdf_pages(pdf_path: Path, ocr_dpi: int = 300) -> Tuple[List[PageCont
                         ocr_text = clean_ocr_text((page.get_text("text", textpage=tp) or "").strip())
                     if len(ocr_text) > len(raw_text):
                         raw_text = ocr_text
+                        ocr_used = True
                         ocr_pages_count += 1
+                    elif not ocr_text:
+                        ocr_failed = True
                 except Exception as exc:
+                    ocr_failed = True
                     logger.warning(
                         "OCR fallback failed on %s page %d (%s). "
                         "Ensure Tesseract OCR is installed.",
@@ -123,10 +220,14 @@ def extract_pdf_pages(pdf_path: Path, ocr_dpi: int = 300) -> Tuple[List[PageCont
                     )
 
             cleaned = re.sub(r"\n{3,}", "\n\n", raw_text).strip()
+            warnings = detect_page_warnings(cleaned, ocr_used=ocr_used, ocr_failed=ocr_failed)
             pages.append(
                 PageContent(
                     page_number=idx,
                     text=cleaned,
+                    ocr_used=ocr_used,
+                    table_count=table_count,
+                    extraction_warnings=warnings,
                 )
             )
 
@@ -189,4 +290,7 @@ def extract_circular_metadata(pdf_path: Path, pages: List[PageContent]) -> Circu
         date=date_str,
         subject=subject,
         page_count=len(pages),
+        ocr_page_count=sum(1 for p in pages if p.ocr_used),
+        table_count=sum(p.table_count for p in pages),
+        flagged_pages=[p.page_number for p in pages if p.extraction_warnings],
     )

@@ -35,6 +35,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from pipeline import create_pipeline, CircularsRAGPipeline
 from pageindex_rag.pdf_extractor import make_doc_id
 from pageindex_rag.manifest_sync import MANIFEST_NAME, plan_sync, reuse_tree
+from pageindex_rag.rule_registry import extract_relationship_candidates
 from pageindex_rag.topics import topic_subtopics
 from pageindex_rag.tree_indexer import page_range_nodes
 
@@ -231,6 +232,31 @@ def retitle_all_sections(pipeline) -> int:
     return 0
 
 
+def extract_all_relationships(pipeline) -> int:
+    """Scan indexed circular preambles for provisional amendment/supersession candidates."""
+    catalog = pipeline.catalog
+    entries = catalog.load_catalog()
+    if not entries:
+        print("No indexed circulars found in catalog.")
+        return 1
+    entries_by_id = {e.doc_id: e for e in entries}
+
+    def _trees():
+        for entry in entries:
+            try:
+                yield catalog.load_document_tree(entry.doc_id)
+            except (FileNotFoundError, ValueError):
+                continue
+
+    candidates = extract_relationship_candidates(_trees(), entries_by_id)
+    changed = catalog.rule_registry.sync_provisional_relationships(candidates)
+    print(
+        f"Found {len(candidates)} provisional relationship candidate(s); "
+        f"{changed} added or updated in {catalog.rule_registry.path}"
+    )
+    return 0
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Batch index circular PDFs into PageIndex trees.")
     parser.add_argument("--input-dir", default=None, help="Folder of PDFs (default: from .env or 'circulars')")
@@ -258,6 +284,9 @@ def main() -> None:
     parser.add_argument("--retitle-sections", action="store_true",
                         help="Give each section titled only by its page range a title and summary "
                              "from its pages (one LLM call each), then exit")
+    parser.add_argument("--extract-relationships", action="store_true",
+                        help="Scan indexed circular preambles for provisional amendment/supersession "
+                             "candidates in rule_registry.json, then exit")
     parser.add_argument("--verbose", action="store_true", help="Enable debug logging")
     args = parser.parse_args()
 
@@ -274,6 +303,8 @@ def main() -> None:
         sys.exit(place_all_subtopics(pipeline, fresh=args.fresh_topics))
     if args.retitle_sections:
         sys.exit(retitle_all_sections(pipeline))
+    if args.extract_relationships:
+        sys.exit(extract_all_relationships(pipeline))
     input_folder = pipeline.config.input_dir
     if not input_folder.is_absolute():
         input_folder = PROJECT_ROOT / input_folder

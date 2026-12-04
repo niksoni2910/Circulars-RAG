@@ -97,7 +97,29 @@ Return ONLY valid JSON:
 # Titles of sections split off by page count (_split_large_nodes, _build_heuristic, a
 # failed multi-pass batch): "Annexure B (pp. 8-12)", "Subject (Pages 6-10)", "Pages 3-4".
 PAGE_RANGE_TITLE_RE = re.compile(r"\((?:pp\.|Pages)\s*\d+\s*-\s*\d+\)\s*$|^Pages\s+\d+\s*-\s*\d+$")
-SECTION_TEXT_CHARS = 9000
+TREE_INDEX_REPLY_TOKENS = 800
+SECTION_RETITLE_REPLY_TOKENS = 300
+NODE_SUMMARY_REPLY_TOKENS = 250
+DOC_DESC_REPLY_TOKENS = 200
+MAX_CHARS_PER_PAGE_INDEX = 12000
+_TAG_FRAMING_CHARS = 56
+
+
+def _allocate_page_budgets(pages: List[PageContent], total_chars: int, cap: int = MAX_CHARS_PER_PAGE_INDEX) -> Dict[int, int]:
+    """Distribute total_chars across pages so short pages free budget for dense pages."""
+    if not pages:
+        return {}
+    usable = max(total_chars - _TAG_FRAMING_CHARS * len(pages), 400 * len(pages))
+    remaining = usable
+    ordered = sorted(pages, key=lambda p: len(p.text))
+    budgets: Dict[int, int] = {}
+    for idx, page in enumerate(ordered):
+        left = len(ordered) - idx
+        share = min(cap, max(400, remaining // left))
+        used = min(len(page.text), share)
+        budgets[page.page_number] = share
+        remaining = max(0, remaining - used)
+    return budgets
 
 
 def page_range_nodes(nodes: List[PageNode], parent: str = "") -> List[Tuple[PageNode, str]]:
@@ -219,23 +241,33 @@ class PageIndexTreeBuilder:
         self._fill_extractive_summaries(nodes, pages)
         return nodes
 
-    def _format_tagged_pages(self, pages: List[PageContent], max_chars_per_page: int = 6000) -> str:
+    def _format_tagged_pages(
+        self,
+        pages: List[PageContent],
+        max_chars_per_page: int = 6000,
+        per_page_limits: Optional[Dict[int, int]] = None,
+    ) -> str:
         parts = []
         for p in pages:
-            txt = p.text[:max_chars_per_page]
+            limit = per_page_limits.get(p.page_number, max_chars_per_page) if per_page_limits else max_chars_per_page
+            txt = p.text[:limit]
             parts.append(f"<physical_index_{p.page_number}>\n{txt}\n</physical_index_{p.page_number}>")
         return "\n\n".join(parts)
+
+    def _index_budget_chars(self, *fixed_texts: str, reply_tokens: int) -> int:
+        from .retriever import char_budget
+
+        return char_budget(self.config.llm.context_tokens, *fixed_texts, reply_tokens=reply_tokens)
 
     def _generate_tree_single_pass(
         self, pages: List[PageContent], metadata: CircularMetadata
     ) -> List[PageNode]:
-        tagged_text = self._format_tagged_pages(pages, max_chars_per_page=1500)
         sys_prompt = TREE_GENERATION_SYSTEM_PROMPT.format(page_count=len(pages))
-        user_prompt = (
-            f"Filename: {metadata.filename}\n"
-            f"Total Pages: {len(pages)}\n\n"
-            f"{tagged_text}"
-        )
+        header = f"Filename: {metadata.filename}\nTotal Pages: {len(pages)}\n\n"
+        budget = self._index_budget_chars(sys_prompt, header, reply_tokens=TREE_INDEX_REPLY_TOKENS)
+        limits = _allocate_page_budgets(pages, budget)
+        tagged_text = self._format_tagged_pages(pages, per_page_limits=limits)
+        user_prompt = header + tagged_text
 
         result = self.llm.chat_json(
             messages=[
@@ -276,19 +308,24 @@ class PageIndexTreeBuilder:
         for start in range(batch_size, len(pages), batch_size):
             batch = pages[start : start + batch_size]
             first_page, last_page = batch[0].page_number, batch[-1].page_number
-            tagged_text = self._format_tagged_pages(batch, max_chars_per_page=1500)
             existing_titles = [
                 {"title": n.title, "start_index": n.start_index, "end_index": n.end_index}
                 for n in all_nodes[-10:]
             ]
             last_title = all_nodes[-1].title if all_nodes else ""
-            user_prompt = (
+            header = (
                 f"Document: {metadata.filename} (Total {len(pages)} pages)\n"
                 f"Previous sections: {existing_titles}\n"
                 f"Last section so far: {last_title!r}\n\n"
                 f"Next pages ({first_page}-{last_page}). Only describe pages "
-                f"{first_page} to {last_page}:\n{tagged_text}"
+                f"{first_page} to {last_page}:\n"
             )
+            budget = self._index_budget_chars(
+                TREE_CONTINUE_SYSTEM_PROMPT, header, reply_tokens=TREE_INDEX_REPLY_TOKENS
+            )
+            limits = _allocate_page_budgets(batch, budget)
+            tagged_text = self._format_tagged_pages(batch, per_page_limits=limits)
+            user_prompt = header + tagged_text
             try:
                 result = self.llm.chat_json(
                     messages=[
@@ -324,16 +361,17 @@ class PageIndexTreeBuilder:
         changed = 0
         document = tree.metadata.subject or tree.metadata.filename
         for node, parent in page_range_nodes(tree.structure):
-            text = "\n\n".join(
-                f"[page {p.page_number}]\n{p.text}" for p in tree.pages
-                if node.start_index <= p.page_number <= node.end_index
-            )[:SECTION_TEXT_CHARS]
-            if not text.strip():
-                continue
             prompt = SECTION_TITLE_PROMPT.format(
                 start_index=node.start_index, end_index=node.end_index, document=document,
                 parent=re.sub(PAGE_RANGE_TITLE_RE, "", parent).strip() or document,
             )
+            budget = max(1200, self._index_budget_chars(prompt, reply_tokens=SECTION_RETITLE_REPLY_TOKENS))
+            text = "\n\n".join(
+                f"[page {p.page_number}]\n{p.text}" for p in tree.pages
+                if node.start_index <= p.page_number <= node.end_index
+            )[:budget]
+            if not text.strip():
+                continue
             try:
                 result = self.llm.chat_json(
                     messages=[{"role": "system", "content": prompt}, {"role": "user", "content": text}],
@@ -357,9 +395,17 @@ class PageIndexTreeBuilder:
     def _enrich_node_summaries_llm(self, nodes: List[PageNode], pages: List[PageContent]) -> None:
         for node in nodes:
             if not node.summary:
-                section_text = "\n\n".join(
+                raw_section_text = "\n\n".join(
                     p.text for p in pages if node.start_index <= p.page_number <= node.end_index
-                )[:6000]
+                )
+                prompt_stub = NODE_SUMMARY_PROMPT.format(
+                    title=node.title,
+                    start_index=node.start_index,
+                    end_index=node.end_index,
+                    text="",
+                )
+                budget = max(1200, self._index_budget_chars(prompt_stub, reply_tokens=NODE_SUMMARY_REPLY_TOKENS))
+                section_text = raw_section_text[:budget]
                 if section_text.strip():
                     try:
                         node.summary = self.llm.chat(
@@ -387,17 +433,19 @@ class PageIndexTreeBuilder:
         self, metadata: CircularMetadata, nodes: List[PageNode], pages: List[PageContent]
     ) -> str:
         outline = "\n".join(f"- {n.title} (p.{n.start_index}-{n.end_index}): {n.summary}" for n in nodes[:15])
-        head_text = pages[0].text[:1500] if pages else ""
+        prompt_head = (
+            f"Write a concise 2-3 sentence description of this NPCI circular for a search catalog.\n"
+            f"Circular: {metadata.circular_number} | Date: {metadata.date} | Subject: {metadata.subject}\n"
+            f"Outline:\n{outline}\n\nFirst page excerpt:\n"
+        )
+        budget = max(800, self._index_budget_chars(prompt_head, reply_tokens=DOC_DESC_REPLY_TOKENS))
+        head_text = pages[0].text[:budget] if pages else ""
         try:
             return self.llm.chat(
                 messages=[
                     {
                         "role": "user",
-                        "content": (
-                            f"Write a concise 2-3 sentence description of this NPCI circular for a search catalog.\n"
-                            f"Circular: {metadata.circular_number} | Date: {metadata.date} | Subject: {metadata.subject}\n"
-                            f"Outline:\n{outline}\n\nFirst page excerpt:\n{head_text}"
-                        ),
+                        "content": prompt_head + head_text,
                     }
                 ],
                 model=self.config.llm.effective_index_model,

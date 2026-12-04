@@ -9,6 +9,12 @@ class PageContent(BaseModel):
 
     page_number: int = Field(..., ge=1, description="1-based physical page number")
     text: str = Field(default="", description="Extracted text on this page")
+    ocr_used: bool = Field(default=False, description="Whether Tesseract OCR fallback was applied")
+    table_count: int = Field(default=0, ge=0, description="Number of native PDF tables converted to Markdown")
+    extraction_warnings: List[str] = Field(
+        default_factory=list,
+        description="Quality flags raised during extraction (e.g. sparse_text, suspect_ocr_currency)",
+    )
 
 
 class PageNode(BaseModel):
@@ -52,6 +58,12 @@ class CircularMetadata(BaseModel):
     page_count: int = Field(default=0, ge=0)
     doc_description: str = Field(default="", description="High-level document summary")
     archive: str = Field(default="", description="Zip download this PDF was unpacked from, if any")
+    ocr_page_count: int = Field(default=0, ge=0, description="Number of pages read with OCR")
+    table_count: int = Field(default=0, ge=0, description="Number of extracted Markdown tables")
+    flagged_pages: List[int] = Field(
+        default_factory=list,
+        description="1-based physical pages with extraction or OCR warnings",
+    )
 
 
 class DocumentTree(BaseModel):
@@ -100,6 +112,9 @@ class CatalogEntry(BaseModel):
     page_count: int = 0
     doc_description: str = ""
     indexing_mode: str = "llm"
+    ocr_page_count: int = 0
+    table_count: int = 0
+    flagged_pages: List[int] = Field(default_factory=list)
     # Set for a PDF from a zip download (see archives.py). A PDF in the zip with no
     # circular number of its own, such as an annexure or user manual, is attached
     # to the zip's circular: its number and doc_id are stored here.

@@ -59,6 +59,7 @@ class RetrievalConfig:
     max_docs_to_retrieve: int = 4
     max_nodes_per_doc: int = 5
     max_total_pages_in_context: int = 20
+    enable_targeted_retry: bool = True
 
 
 @dataclass
@@ -100,6 +101,7 @@ class PipelineConfig:
             max_docs_to_retrieve=int(os.getenv("MAX_DOCS_TO_RETRIEVE", "4")),
             max_nodes_per_doc=int(os.getenv("MAX_NODES_PER_DOC", "5")),
             max_total_pages_in_context=int(os.getenv("MAX_TOTAL_PAGES_IN_CONTEXT", "20")),
+            enable_targeted_retry=os.getenv("ENABLE_TARGETED_RETRY", "true").lower() == "true",
         )
 
         input_dir = Path(os.getenv("INPUT_DIR", "circulars"))

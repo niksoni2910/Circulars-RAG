@@ -8,10 +8,10 @@ from types import SimpleNamespace
 from pageindex_rag.answerer import GroundedAnswerer
 from pageindex_rag.catalog import PageIndexCatalog
 from pageindex_rag.config import PipelineConfig
-from pageindex_rag.models import CatalogEntry, RetrievalResult
+from pageindex_rag.models import CatalogEntry, CircularMetadata, DocumentTree, PageContent, RetrievalResult
 from pageindex_rag.retriever import VectorlessRetriever
 from pageindex_rag.pdf_extractor import make_doc_id
-from pageindex_rag.rule_registry import RuleRegistry
+from pageindex_rag.rule_registry import RuleRegistry, extract_relationship_candidates
 
 
 def test_verified_relationship_requires_source_and_evidence_page(tmp_path):
@@ -165,3 +165,48 @@ def test_manifest_status_sync_records_categories_without_creating_relations(tmp_
     assert all(status["verification_status"] == "verified" for status in statuses)
     assert all(status["evidence_page"] is None for status in statuses)
     assert catalog.rule_registry.relationships_for([status["circular_id"] for status in statuses]) == []
+
+
+def test_extract_provisional_relationships_and_preserve_verified(tmp_path):
+    registry = RuleRegistry(tmp_path / "rule_registry.json")
+    entries = {
+        "oc-10": CatalogEntry(doc_id="oc-10", filename="OC 10.pdf", product="upi", circular_number="NPCI/UPI/OC No. 10/2023-24"),
+        "oc-10a": CatalogEntry(doc_id="oc-10a", filename="OC 10A.pdf", product="upi", circular_number="NPCI/UPI/OC No. 10A/2024-25"),
+        "oc-20": CatalogEntry(doc_id="oc-20", filename="OC 20.pdf", product="upi", circular_number="NPCI/UPI/OC No. 20/2025-26"),
+    }
+    trees = [
+        DocumentTree(
+            metadata=CircularMetadata(doc_id="oc-10a", filename="OC 10A.pdf", product="upi",
+                                      circular_number="NPCI/UPI/OC No. 10A/2024-25", date="10 June 2024",
+                                      subject="Addendum to OC 10"),
+            pages=[PageContent(page_number=1, text="This is an addendum to NPCI/UPI/OC No. 10/2023-24.")],
+        ),
+        DocumentTree(
+            metadata=CircularMetadata(doc_id="oc-20", filename="OC 20.pdf", product="upi",
+                                      circular_number="NPCI/UPI/OC No. 20/2025-26", date="01 May 2025",
+                                      subject="Revised Guidelines"),
+            pages=[PageContent(page_number=1, text="Issued in supersession of OC 10.")],
+        ),
+    ]
+
+    candidates = extract_relationship_candidates(trees, entries)
+    assert {(c["source_id"], c["relation_type"], c["related_id"]) for c in candidates} == {
+        ("oc-10a", "amends", "oc-10"),
+        ("oc-20", "supersedes", "oc-10"),
+    }
+    assert all(c["verification_status"] == "provisional" and c["evidence_page"] == 1 for c in candidates)
+
+    registry.upsert_relationship(
+        "oc-10a", "amends", "oc-10", scope="Verified scope",
+        evidence_source="NPCI/UPI/OC No. 10A/2024-25", evidence_page=1,
+    )
+    assert registry.sync_provisional_relationships(candidates) == 1
+    assert registry.sync_provisional_relationships(candidates) == 0
+
+    rels = {
+        (r["source_id"], r["relation_type"], r["related_id"]): r
+        for r in registry.relationships_for(["oc-10"])
+    }
+    assert rels[("oc-10a", "amends", "oc-10")]["verification_status"] == "verified"
+    assert rels[("oc-10a", "amends", "oc-10")]["scope"] == "Verified scope"
+    assert rels[("oc-20", "supersedes", "oc-10")]["verification_status"] == "provisional"

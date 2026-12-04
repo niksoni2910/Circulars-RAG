@@ -5,7 +5,12 @@ from typing import Any, Dict, List
 
 from pageindex_rag.config import PipelineConfig
 from pageindex_rag.models import CircularMetadata, PageContent, PageNode
-from pageindex_rag.tree_indexer import PageIndexTreeBuilder, clean_structure, clip_nodes
+from pageindex_rag.tree_indexer import (
+    PageIndexTreeBuilder,
+    _allocate_page_budgets,
+    clean_structure,
+    clip_nodes,
+)
 
 
 def _node(title: str, start: int, end: int, children=None) -> PageNode:
@@ -145,3 +150,39 @@ def test_multi_pass_tree_has_no_repeats_or_overlaps():
     # Body spans 8 pages, more than max_pages_per_node, so it is split into page ranges.
     assert [(c.start_index, c.end_index) for c in nodes[1].nodes] == [(2, 4), (5, 7), (8, 9)]
     assert all(c.summary for c in nodes[1].nodes)
+
+
+def test_dynamic_page_budget_does_not_truncate_dense_pages_at_8k():
+    class _CaptureLLM:
+        def __init__(self):
+            self.prompts: List[str] = []
+
+        def chat_json(self, messages: List[Dict[str, str]], **kwargs: Any) -> Any:
+            user_msg = messages[-1]["content"]
+            self.prompts.append(user_msg)
+            if "continuing a PageIndex" in messages[0]["content"]:
+                first, last = map(int, re.search(r"Next pages \((\d+)-(\d+)\)", user_msg).groups())
+                return {"structure": [{"title": "Dense", "start_index": first, "end_index": last, "summary": "ok"}]}
+            return {"structure": [{"title": "Intro", "start_index": 1, "end_index": 2, "summary": "ok"}]}
+
+    config = PipelineConfig()
+    config.llm.context_tokens = 8192
+    llm = _CaptureLLM()
+    builder = PageIndexTreeBuilder(config, llm)
+    tail_marker = "FINAL_ROW_MARKER_PAGE_3"
+    dense_text = ("Dense regulatory content. " * 110) + tail_marker  # ~2,775 chars (> old 1,500 cap)
+    pages = [
+        PageContent(page_number=1, text="Short page 1"),
+        PageContent(page_number=2, text="Short page 2"),
+        PageContent(page_number=3, text=dense_text),
+        PageContent(page_number=4, text="Short page 4"),
+    ]
+    metadata = CircularMetadata(doc_id="dense", filename="dense.pdf")
+    builder._build_with_llm(pages, [], metadata)
+
+    assert len(llm.prompts) == 2
+    assert tail_marker in llm.prompts[1]
+
+    # Short page 4 donates unused chars so page 3 keeps its full budget.
+    budgets = _allocate_page_budgets(pages[2:], total_chars=4000)
+    assert budgets[3] > 2000

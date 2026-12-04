@@ -201,6 +201,19 @@ class VectorlessRetriever:
             "stage2_tree_search": stage2_trace,
         }
 
+        retrieved_nodes, doc_pages = self._collect_doc_pages(selections, entries_by_id)
+        pages_context = self._pack_pages_context(query, doc_pages)
+        return RetrievalResult(
+            query=query,
+            selected_docs=selected_docs,
+            retrieved_nodes=retrieved_nodes,
+            pages_context=pages_context,
+            reasoning_trace=trace,
+        )
+
+    def _collect_doc_pages(
+        self, selections: List[tuple], entries_by_id: Dict[str, CatalogEntry]
+    ) -> Tuple[List[RetrievedNode], List[List[Dict[str, Any]]]]:
         retrieved_nodes: List[RetrievedNode] = []
         doc_pages: List[List[Dict[str, Any]]] = []
         for doc_id, tree, selected_node_items in selections:
@@ -252,17 +265,74 @@ class VectorlessRetriever:
                         }
                     )
             doc_pages.append(items)
+        return retrieved_nodes, doc_pages
 
+    def _pack_pages_context(self, query: str, doc_pages: List[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
         answer_budget = char_budget(
             self.config.llm.context_tokens, ANSWER_SYSTEM_PROMPT, query, reply_tokens=ANSWER_REPLY_TOKENS
         )
-        pages_context = fit_pages(
+        return fit_pages(
             doc_pages, self.config.retrieval.max_total_pages_in_context, answer_budget
         )
+
+    def retry_retrieve(self, query: str, initial: RetrievalResult, max_extra_docs: int = 2) -> Optional[RetrievalResult]:
+        """Run one targeted recovery pass across the full term index when initial context was insufficient."""
+        entries = self.catalog.load_catalog()
+        if not entries:
+            return None
+        entries_by_id = {entry.doc_id: entry for entry in entries}
+        already = {d.get("doc_id", "") for d in initial.selected_docs if d.get("doc_id")}
+        nav = initial.reasoning_trace.get("navigation", {}) if isinstance(initial.reasoning_trace, dict) else {}
+        terms = list(nav.get("index_terms") or [])
+        if not terms:
+            terms = self.navigator.index_terms(query)
+        if not terms:
+            return None
+
+        allowed = set(entries_by_id) - already
+        hits = self.term_index(entries).lookup(terms, allowed=allowed, limit=max_extra_docs)
+        if not hits:
+            return None
+
+        extra_docs = [
+            {
+                "doc_id": hit.doc_id,
+                "circular_number": entries_by_id[hit.doc_id].circular_number,
+                "reason": f"targeted retry term index: {', '.join(hit.terms)}",
+            }
+            for hit in hits
+        ]
+        extra_selections, extra_stage2 = self._search_selected(query, extra_docs)
+        extra_nodes, extra_doc_pages = self._collect_doc_pages(extra_selections, entries_by_id)
+        if not any(extra_doc_pages):
+            return None
+
+        # Keep newly found pages first so they are not crowded out by the earlier missed pass,
+        # while retaining existing context pages behind them.
+        existing_by_doc: Dict[str, List[Dict[str, Any]]] = {}
+        for item in initial.pages_context:
+            existing_by_doc.setdefault(item["doc_id"], []).append(item)
+        combined_doc_pages = [p for p in extra_doc_pages if p] + list(existing_by_doc.values())
+        pages_context = self._pack_pages_context(query, combined_doc_pages)
+
+        new_ids = [d["doc_id"] for d in extra_docs]
+        all_doc_ids = new_ids + [d.get("doc_id", "") for d in initial.selected_docs if d.get("doc_id")]
+        trace = {
+            **initial.reasoning_trace,
+            "rule_registry": self.catalog.rule_context(all_doc_ids),
+            "stage2_tree_search": {
+                **initial.reasoning_trace.get("stage2_tree_search", {}),
+                **extra_stage2,
+            },
+            "targeted_retry": {
+                "terms": terms,
+                "added_doc_ids": new_ids,
+            },
+        }
         return RetrievalResult(
             query=query,
-            selected_docs=selected_docs,
-            retrieved_nodes=retrieved_nodes,
+            selected_docs=extra_docs + list(initial.selected_docs),
+            retrieved_nodes=extra_nodes + list(initial.retrieved_nodes),
             pages_context=pages_context,
             reasoning_trace=trace,
         )
