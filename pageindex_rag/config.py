@@ -8,6 +8,7 @@ from dotenv import load_dotenv
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+LARGE_CONTEXT_TOKENS = 65536
 
 
 @dataclass
@@ -72,6 +73,15 @@ class PipelineConfig:
     input_dir: Path = field(default_factory=lambda: PROJECT_ROOT / "circulars")
     output_dir: Path = field(default_factory=lambda: PROJECT_ROOT / "outputs" / "pageindex")
 
+    def __post_init__(self) -> None:
+        if self.llm.context_tokens >= LARGE_CONTEXT_TOKENS and self.retrieval == RetrievalConfig():
+            self.retrieval = RetrievalConfig(
+                max_docs_to_retrieve=6,
+                max_nodes_per_doc=8,
+                max_total_pages_in_context=40,
+                enable_targeted_retry=self.retrieval.enable_targeted_retry,
+            )
+
     @classmethod
     def from_env(cls, env_path: Optional[Path] = None) -> "PipelineConfig":
         """Load configuration from .env file and environment variables."""
@@ -90,6 +100,7 @@ class PipelineConfig:
             timeout=int(os.getenv("LLM_TIMEOUT", "120")),
             context_tokens=int(os.getenv("LLM_CONTEXT_TOKENS", "4096")),
         )
+        large_context = llm.context_tokens >= LARGE_CONTEXT_TOKENS
 
         indexing = PageIndexConfig(
             max_pages_per_node=int(os.getenv("MAX_PAGES_PER_NODE", "5")),
@@ -98,9 +109,11 @@ class PipelineConfig:
         )
 
         retrieval = RetrievalConfig(
-            max_docs_to_retrieve=int(os.getenv("MAX_DOCS_TO_RETRIEVE", "4")),
-            max_nodes_per_doc=int(os.getenv("MAX_NODES_PER_DOC", "5")),
-            max_total_pages_in_context=int(os.getenv("MAX_TOTAL_PAGES_IN_CONTEXT", "20")),
+            max_docs_to_retrieve=int(os.getenv("MAX_DOCS_TO_RETRIEVE", "6" if large_context else "4")),
+            max_nodes_per_doc=int(os.getenv("MAX_NODES_PER_DOC", "8" if large_context else "5")),
+            max_total_pages_in_context=int(
+                os.getenv("MAX_TOTAL_PAGES_IN_CONTEXT", "40" if large_context else "20")
+            ),
             enable_targeted_retry=os.getenv("ENABLE_TARGETED_RETRY", "true").lower() == "true",
         )
 

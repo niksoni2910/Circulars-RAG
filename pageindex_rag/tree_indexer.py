@@ -75,8 +75,12 @@ Return ONLY valid JSON:
 }}"""
 
 
-NODE_SUMMARY_PROMPT = """Summarize the following section from an NPCI UPI or RuPay circular in 1-3 concise sentences.
-Focus on specific rules, transaction limits, timelines, applicability, and definitions.
+NODE_SUMMARY_PROMPT = """Write a complete, concise summary of this NPCI UPI or RuPay circular section in full sentences.
+Include each actionable rule, limit, amount or percentage, code (including MCC), date or deadline,
+applicability condition, exception, and key defined term present in the section. Preserve exact values
+and negations. Describe relevant table labels with their values. Use only the supplied text; do not infer
+or omit a fact because it appears elsewhere. Use as many sentences as needed, and end with complete
+sentence punctuation. Never use an ellipsis or stop mid-sentence.
 
 Section Title: {title}
 Content (Pages {start_index}-{end_index}):
@@ -99,8 +103,10 @@ Return ONLY valid JSON:
 PAGE_RANGE_TITLE_RE = re.compile(r"\((?:pp\.|Pages)\s*\d+\s*-\s*\d+\)\s*$|^Pages\s+\d+\s*-\s*\d+$")
 TREE_INDEX_REPLY_TOKENS = 800
 SECTION_RETITLE_REPLY_TOKENS = 300
-NODE_SUMMARY_REPLY_TOKENS = 250
-DOC_DESC_REPLY_TOKENS = 200
+NODE_SUMMARY_REPLY_TOKENS = 500
+NODE_SUMMARY_RETRY_TOKENS = 4000
+NODE_SUMMARY_CHUNK_CHARS = 6000
+DOC_DESC_REPLY_TOKENS = 300
 MAX_CHARS_PER_PAGE_INDEX = 12000
 _TAG_FRAMING_CHARS = 56
 
@@ -132,12 +138,55 @@ def page_range_nodes(nodes: List[PageNode], parent: str = "") -> List[Tuple[Page
     return found
 
 
+def _validated_summary(text: str, label: str) -> str:
+    summary = re.sub(r"\s+", " ", text or "").strip()
+    if not summary or summary.endswith(("...", "\u2026")) or not re.search(r"[.!?][\"')\]]*$", summary):
+        ending = summary[-120:] if summary else "<empty>"
+        raise ValueError(f"LLM returned an empty or incomplete summary for {label}; ending={ending!r}")
+    return summary
+
+
+def _split_summary_text(text: str, limit: int) -> List[str]:
+    if limit <= 0:
+        raise ValueError("Summary chunk size must be positive")
+    remaining = text.strip()
+    chunks = []
+    while len(remaining) > limit:
+        split_at = remaining.rfind("\n", 0, limit)
+        if split_at < limit // 2:
+            split_at = remaining.rfind(" ", 0, limit)
+        if split_at <= 0:
+            split_at = limit
+        chunks.append(remaining[:split_at].strip())
+        remaining = remaining[split_at:].strip()
+    if remaining:
+        chunks.append(remaining)
+    return chunks
+
+
 class PageIndexTreeBuilder:
     """Builds a PageIndex DocumentTree from a circular PDF."""
 
     def __init__(self, config: PipelineConfig, llm_client: Optional[LLMClient] = None):
         self.config = config
         self.llm = llm_client
+
+    def resummarize_tree(self, tree: DocumentTree) -> None:
+        """Refresh summaries from stored page text without changing the tree structure."""
+        if self.llm is None:
+            raise RuntimeError("An LLM client is required to refresh summaries.")
+        if not tree.structure:
+            raise ValueError(f"No sections to summarize for {tree.metadata.doc_id}")
+
+        def refresh(nodes: List[PageNode]) -> None:
+            for node in nodes:
+                node.summary = self._generate_node_summary_llm(node, tree.pages)
+                refresh(node.nodes)
+
+        refresh(tree.structure)
+        tree.metadata.doc_description = self._generate_doc_description_llm(
+            tree.metadata, tree.structure, tree.pages, strict=True
+        )
 
     def build_from_pdf(
         self,
@@ -421,7 +470,7 @@ class PageIndexTreeBuilder:
                                 }
                             ],
                             model=self.config.llm.effective_index_model,
-                            max_tokens=250,
+                            max_tokens=NODE_SUMMARY_REPLY_TOKENS,
                         )
                     except Exception as exc:
                         logger.warning("Failed to summarize node '%s': %s", node.title, exc)
@@ -429,29 +478,171 @@ class PageIndexTreeBuilder:
             if node.nodes:
                 self._enrich_node_summaries_llm(node.nodes, pages)
 
-    def _generate_doc_description_llm(
-        self, metadata: CircularMetadata, nodes: List[PageNode], pages: List[PageContent]
-    ) -> str:
-        outline = "\n".join(f"- {n.title} (p.{n.start_index}-{n.end_index}): {n.summary}" for n in nodes[:15])
-        prompt_head = (
-            f"Write a concise 2-3 sentence description of this NPCI circular for a search catalog.\n"
-            f"Circular: {metadata.circular_number} | Date: {metadata.date} | Subject: {metadata.subject}\n"
-            f"Outline:\n{outline}\n\nFirst page excerpt:\n"
+    def _generate_node_summary_llm(self, node: PageNode, pages: List[PageContent]) -> str:
+        section_pages = [
+            page for page in pages if node.start_index <= page.page_number <= node.end_index
+        ]
+        raw_section_text = "\n\n".join(
+            f"[Page {page.page_number}]\n{page.text}" for page in section_pages
         )
-        budget = max(800, self._index_budget_chars(prompt_head, reply_tokens=DOC_DESC_REPLY_TOKENS))
-        head_text = pages[0].text[:budget] if pages else ""
+        if not raw_section_text.strip():
+            raise ValueError(f"No extracted page text for section '{node.title}'")
+
+        prompt = NODE_SUMMARY_PROMPT.format(
+            title=node.title,
+            start_index=node.start_index,
+            end_index=node.end_index,
+            text="",
+        )
+        retry_note = (
+            "\nYour previous response was incomplete. Rewrite the whole summary as complete "
+            "sentences, retaining the exact rules, values, codes, and exceptions."
+        )
+        retry_tokens = min(
+            NODE_SUMMARY_RETRY_TOKENS,
+            max(1000, self.config.llm.context_tokens // 4),
+        )
+        budget = self._index_budget_chars(
+            prompt, retry_note, reply_tokens=retry_tokens
+        )
+        if len(raw_section_text) > budget:
+            raise ValueError(
+                f"Section '{node.title}' needs {len(raw_section_text)} input characters, "
+                f"but the configured context leaves room for {budget}"
+            )
+        messages = [{
+            "role": "user",
+            "content": NODE_SUMMARY_PROMPT.format(
+                title=node.title,
+                start_index=node.start_index,
+                end_index=node.end_index,
+                text=raw_section_text,
+            ),
+        }]
+        result = self.llm.chat(
+            messages=messages,
+            model=self.config.llm.effective_index_model,
+            max_tokens=NODE_SUMMARY_REPLY_TOKENS,
+        )
         try:
-            return self.llm.chat(
+            return _validated_summary(result, f"section '{node.title}'")
+        except ValueError:
+            messages[-1]["content"] += retry_note
+            result = self.llm.chat(
+                messages=messages,
+                model=self.config.llm.effective_index_model,
+                max_tokens=retry_tokens,
+            )
+            try:
+                return _validated_summary(result, f"section '{node.title}'")
+            except ValueError:
+                return self._generate_chunked_node_summary(node, raw_section_text, prompt)
+
+    def _generate_chunked_node_summary(
+        self, node: PageNode, source_text: str, prompt: str
+    ) -> str:
+        context_tokens = self.config.llm.context_tokens
+        chunk_reply_tokens = min(2000, max(700, context_tokens // 16))
+        chunk_retry_tokens = min(
+            NODE_SUMMARY_RETRY_TOKENS,
+            max(1000, context_tokens // 4),
+        )
+        chunk_chars = min(
+            NODE_SUMMARY_CHUNK_CHARS,
+            self._index_budget_chars(prompt, reply_tokens=chunk_retry_tokens),
+        )
+        if chunk_chars <= 0:
+            raise ValueError(f"No context budget remains to summarize section '{node.title}'")
+
+        chunks = _split_summary_text(source_text, chunk_chars)
+        summaries = []
+        for number, chunk in enumerate(chunks, 1):
+            messages = [{
+                "role": "user",
+                "content": NODE_SUMMARY_PROMPT.format(
+                    title=f"{node.title} (excerpt {number} of {len(chunks)})",
+                    start_index=node.start_index,
+                    end_index=node.end_index,
+                    text=chunk,
+                ),
+            }]
+            result = self.llm.chat(
+                messages=messages,
+                model=self.config.llm.effective_index_model,
+                max_tokens=chunk_reply_tokens,
+            )
+            try:
+                summaries.append(_validated_summary(result, f"excerpt {number} of section '{node.title}'"))
+            except ValueError:
+                messages[-1]["content"] += (
+                    "\nRewrite the entire excerpt summary as complete sentences. Do not truncate it."
+                )
+                result = self.llm.chat(
+                    messages=messages,
+                    model=self.config.llm.effective_index_model,
+                    max_tokens=chunk_retry_tokens,
+                )
+                summaries.append(
+                    _validated_summary(result, f"excerpt {number} of section '{node.title}'")
+                )
+        return " ".join(summaries)
+
+    def _generate_doc_description_llm(
+        self,
+        metadata: CircularMetadata,
+        nodes: List[PageNode],
+        pages: List[PageContent],
+        strict: bool = False,
+    ) -> str:
+        def outline_lines(section_nodes: List[PageNode], summary_limit: int) -> List[str]:
+            lines = []
+            for node in section_nodes:
+                summary = re.sub(r"\s+", " ", node.summary or "").strip()
+                if summary_limit and len(summary) > summary_limit:
+                    summary = summary[:summary_limit].rsplit(" ", 1)[0] + " [excerpt]"
+                lines.append(
+                    f"- {node.title} (p.{node.start_index}-{node.end_index}): {summary}"
+                )
+                lines.extend(outline_lines(node.nodes, summary_limit))
+            return lines
+
+        prompt_base = (
+            "Write a concise 2-4 sentence description of this NPCI circular for a search catalog. "
+            "Use the supplied section summaries to include distinctive searchable terms, exact "
+            "limits, amounts, dates, codes, rules, and exceptions. Preserve negations. Use only "
+            "the supplied information; do not infer. End with complete sentence punctuation.\n"
+            f"Circular: {metadata.circular_number} | Date: {metadata.date} | Subject: {metadata.subject}\n"
+            "Section summaries:\n"
+        )
+        outline_budget = self._index_budget_chars(prompt_base, reply_tokens=DOC_DESC_REPLY_TOKENS)
+        outline = ""
+        for summary_limit in (600, 300, 150, 75, 0):
+            outline = "\n".join(outline_lines(nodes, summary_limit))
+            if len(outline) <= outline_budget:
+                break
+        if len(outline) > outline_budget:
+            raise ValueError(f"Section titles exceed the context budget for {metadata.doc_id}")
+        prompt_head = prompt_base + outline + "\n"
+
+        excerpt_budget = self._index_budget_chars(prompt_head, "First page excerpt:\n",
+                                                  reply_tokens=DOC_DESC_REPLY_TOKENS)
+        first_page = pages[0].text[:excerpt_budget] if pages and excerpt_budget > 0 else ""
+        user_content = prompt_head + "\nFirst page excerpt:\n" + first_page
+        try:
+            result = self.llm.chat(
                 messages=[
                     {
                         "role": "user",
-                        "content": prompt_head + head_text,
+                        "content": user_content,
                     }
                 ],
                 model=self.config.llm.effective_index_model,
-                max_tokens=200,
+                max_tokens=DOC_DESC_REPLY_TOKENS,
             )
+            return _validated_summary(result, f"document description for {metadata.doc_id}")
         except Exception:
+            if strict:
+                raise
             return self._fallback_doc_description(metadata, pages)
 
     # ------------------------------------------------------------------

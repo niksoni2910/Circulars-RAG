@@ -44,7 +44,7 @@ Indexing (batch_index.py), detailed in "How Indexing Works" below:
       -> circular metadata + PageIndex tree (JSON per circular)
       -> placed in one or two topics by the LLM reading its product's agents.md
       -> outputs/pageindex/catalog.json (one entry per circular)
-      -> outputs/pageindex/library/**/agents.md (one guide per folder)
+      -> library/**/agents.md (one guide per folder)
 
 Querying (query.py / pipeline.py):
   Question
@@ -54,9 +54,9 @@ Querying (query.py / pipeline.py):
   root guide and picks one or both.
     │
     ▼  2. Topic: library/<product>/agents.md
-  The LLM reads the product's numbered topics and picks up to two. A topic
-  split into subtopics (RuPay insurance, UPI reconciliation) is one more step:
-  the LLM reads its subtopics and picks up to two.
+  The LLM reads the product's numbered topics and picks up to two (three at
+  64K). A topic split into subtopics (RuPay insurance, UPI reconciliation) is
+  one more step: the LLM reads its subtopics and picks up to two (three at 64K).
     │
     ▼  3. Circulars: library/<product>/<topic>[/<subtopic>]/agents.md, and the term index
   The LLM reads each topic's numbered circular list (in parts when long) and
@@ -70,7 +70,10 @@ Querying (query.py / pipeline.py):
     │
     ▼  4. Sections: each circular's PageIndex tree
   The LLM reads the tree (titles, page ranges, summaries; no page text) and
-  picks up to MAX_NODES_PER_DOC sections.
+  picks up to MAX_NODES_PER_DOC sections. At 64K, a short circular that fits
+  the remaining page and token budgets is read in full without a tree-search
+  call; selected sections also include their immediately adjacent pages when
+  available.
     │
     ▼  5. Answer
   The chosen pages go to the LLM, which answers with [Circular No., p. N]
@@ -80,11 +83,12 @@ Querying (query.py / pipeline.py):
 A question costs about 2 + (subtopic steps) + (number of topic-guide parts) + 2
 (term index) + (number of circulars) + 1 LLM calls; with gemma4:e4b each guide
 or tree read takes about half a second. Every prompt is sized to fit the model's context window
-(`LLM_CONTEXT_TOKENS`; 8192 is recommended, see
+(`LLM_CONTEXT_TOKENS`; the 64K setup is experimental, see
 [Choosing the context size](#choosing-the-context-size)): a guide drops its
 example lines before anything else, a long topic guide is read in parts, a
 large tree's summaries are shortened, and the answer step gets as many pages as
-fit, taken in turn from each chosen circular.
+fit, taken in turn from each chosen circular except that fitting short
+circulars are prioritized as whole documents at 64K.
 
 `query.py --show-trace` prints every guide read, what was chosen there and why.
 
@@ -389,7 +393,7 @@ be deleted afterwards.
 ### The agents.md library
 
 Every time the catalog is saved, its circulars are written as folders under
-`outputs/pageindex/library/`, each with an `agents.md` guide that says where to
+`library/`, each with an `agents.md` guide that says where to
 go next:
 
 ```
@@ -503,31 +507,29 @@ ollama pull gemma4:e4b
 
 On macOS/Linux, use `cp .env.example .env`.
 
-By default, indexing and queries use the local Gemma 4 E4B model through
-Ollama: `LLM_BASE_URL=http://localhost:11434/v1`, `LLM_MODEL_NAME=gemma4:e4b`
-and `LLM_API_KEY=ollama`. The key is a placeholder; Ollama does not check it.
+The provided `.env.example` selects `gemma4-e4b-64k`; the regular code
+defaults are `gemma4:e4b` and `LLM_CONTEXT_TOKENS=4096`. The local endpoint is
+`http://localhost:11434/v1`, and `LLM_API_KEY=ollama` is a placeholder that
+Ollama does not check.
 
-**Give the model an 8K context (recommended).** Ollama serves every model with
-a 4096-token context unless told otherwise, although gemma4:e4b supports
-131072. At 4096 the answer step only sees about four pages. Create a copy of
-the model with an 8192-token context; it shares the original's weights, so it
-takes no extra disk space. Save a file named `Modelfile` containing:
+**Give the model a 64K context (experimental).** Ollama serves every model with
+a 4096-token context unless told otherwise. Gemma 4 E4B supports larger
+contexts; this project includes a 65536-token `Modelfile`. At high context
+sizes Ollama may offload layers to CPU depending on available memory, so check
+`ollama ps` and benchmark latency on your hardware. The 8192-token setup used
+in the evaluation remains a smaller, tested option. For that setup, use
+`PARAMETER num_ctx 8192` and set `LLM_MODEL_NAME=gemma4-e4b-8k` and
+`LLM_CONTEXT_TOKENS=8192` in `.env`, then create it with
+`ollama create gemma4-e4b-8k -f Modelfile`.
 
-```
-FROM gemma4:e4b
-PARAMETER num_ctx 8192
-```
-
-Then create the model and point `.env` at it:
+After pulling `gemma4:e4b`, create the configured model:
 
 ```powershell
-ollama create gemma4-e4b-8k -f Modelfile
+ollama create gemma4-e4b-64k -f Modelfile
 ```
 
-```
-LLM_MODEL_NAME=gemma4-e4b-8k
-LLM_CONTEXT_TOKENS=8192
-```
+The `.env.example` already sets `LLM_MODEL_NAME=gemma4-e4b-64k`,
+`LLM_CONTEXT_TOKENS=65536`, and `LLM_TIMEOUT=300`.
 
 `LLM_CONTEXT_TOKENS` must match the context the model is served with: the
 pipeline sizes every prompt to fit it. Alternatively, raise the context length
@@ -659,20 +661,20 @@ All settings are read from `.env` or from environment variables.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `LLM_BASE_URL` | `http://localhost:11434/v1` | OpenAI-compatible endpoint |
-| `LLM_MODEL_NAME` | `gemma4:e4b` | Model for indexing and querying (`gemma4-e4b-8k` recommended, see Quick Start step 2) |
+| `LLM_MODEL_NAME` | `gemma4:e4b` | Model for indexing and querying (`gemma4-e4b-64k` in the provided `.env`; see Quick Start step 2) |
 | `LLM_API_KEY` | *(empty)* | API key; any value works for a localhost endpoint |
 | `INDEX_MODEL_NAME` | `LLM_MODEL_NAME` | Separate model for indexing |
 | `QUERY_MODEL_NAME` | `LLM_MODEL_NAME` | Separate model for querying |
 | `LLM_TEMPERATURE` | `0.0` | Sampling temperature |
 | `LLM_MAX_TOKENS` | `4096` | Maximum tokens per LLM response |
-| `LLM_TIMEOUT` | `120` | Seconds before an LLM call times out |
-| `LLM_CONTEXT_TOKENS` | `4096` | Context window of the served model; prompts are sized to fit it (8192 recommended) |
+| `LLM_TIMEOUT` | `120` | Seconds before an LLM call times out (`300` in the provided `.env`) |
+| `LLM_CONTEXT_TOKENS` | `4096` | Context window of the served model; prompts are sized to fit it (`65536` in the provided `.env`) |
 | `MAX_PAGES_PER_NODE` | `5` | Largest page span for one tree node |
 | `ADD_NODE_SUMMARY` | `true` | Write a summary for each tree node |
 | `ADD_DOC_DESCRIPTION` | `true` | Write a summary for each circular |
-| `MAX_DOCS_TO_RETRIEVE` | `4` | Circulars read per question |
-| `MAX_NODES_PER_DOC` | `5` | Tree sections chosen per circular |
-| `MAX_TOTAL_PAGES_IN_CONTEXT` | `20` | Most pages passed to the answer step (fewer when they do not fit the context) |
+| `MAX_DOCS_TO_RETRIEVE` | `4` (6 at 64K) | Circulars read per question |
+| `MAX_NODES_PER_DOC` | `5` (8 at 64K) | Tree sections chosen per circular |
+| `MAX_TOTAL_PAGES_IN_CONTEXT` | `20` (40 at 64K) | Most pages passed to the answer step (fewer when they do not fit the context) |
 | `INPUT_DIR` | `circulars` | Folder of circular PDFs |
 | `OUTPUT_DIR` | `outputs/pageindex` | Folder for trees and the catalog |
 | `TESSDATA_PREFIX` | *(detected on Windows)* | Tesseract language data folder |
@@ -947,10 +949,10 @@ current).
 An earlier run of the 52 questions at three context sizes (same code and index
 at the time, RTX 5080 16 GB) gave 50/52 correct answers at 4096, and 51/52 at
 both 8192 and 16384, with the same speed (about 3.5 s mean). The model used
-394, 542 and 559 MB. 8192 is the recommended setting: at 4096 only about three
-pages fit the answer step, and one question that needs pages 8 and 20 of one
-circular was missed. Use 16384 if you raise `MAX_TOTAL_PAGES_IN_CONTEXT` or ask
-questions whose answers span many pages.
+394, 542 and 559 MB. The 64K settings and added page-selection behavior have
+not been evaluated yet; compare accuracy and latency at 8192, 32768 and 65536
+before relying on them. More context can hurt smaller models, and GPU memory
+use should be checked with `ollama ps`.
 
 ## Limitations
 
@@ -982,11 +984,12 @@ questions whose answers span many pages.
   can appear as "210,000"). Adding Tesseract's Hindi data (`hin`) may help;
   this has not been tested.
 - **The answer step sees a limited number of pages**: about 4 at Ollama's
-  default 4096-token context, about 5 on average at the recommended 8192 (more
-  when pages are short), and at most
-  `MAX_TOTAL_PAGES_IN_CONTEXT` (20). Pages are taken in turn from each selected
-  circular, so an answer spread over many pages of one long circular can still
-  miss a page. See [Choosing the context size](#choosing-the-context-size).
+  default 4096-token context, about 5 on average at 8192 (more when pages are
+  short), and at most `MAX_TOTAL_PAGES_IN_CONTEXT` (20 below 64K, 40 at 64K).
+  Pages are taken in turn from each selected circular, except for fitting short
+  circulars prioritized as whole documents at 64K. An answer spread over many
+  pages of one long circular can still miss a page. See
+  [Choosing the context size](#choosing-the-context-size).
 - **A small local model can pick the wrong circular** when a question is vague.
   `--show-trace` shows each guide read and what was chosen; a larger
   `QUERY_MODEL_NAME` helps.

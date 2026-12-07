@@ -284,3 +284,11 @@ def test_place_reads_the_product_guide(tmp_path: Path):
     assert LibraryNavigator(config, _StubLLM({}), catalog.library_dir).place("rupay", "", "x", "") == []
     assert navigator.place("netc", "", "x", "") == []  # no guide for this product
     assert navigator.choose_circulars("q", Route(), 4) == ([], [])
+
+
+def test_default_output_uses_the_root_library_and_others_their_own(tmp_path: Path):
+    from pageindex_rag.catalog import PageIndexCatalog
+    from pageindex_rag.config import PROJECT_ROOT
+
+    assert PageIndexCatalog(PROJECT_ROOT / "outputs" / "pageindex").library_dir == PROJECT_ROOT / "library"
+    assert PageIndexCatalog(tmp_path).library_dir == tmp_path / "library"

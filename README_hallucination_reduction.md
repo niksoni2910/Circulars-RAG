@@ -58,7 +58,7 @@ Two parts share nothing but files: the indexer writes the trees and the
           -> circular metadata + PageIndex tree (JSON per circular)
           -> placed in one or two topics by the LLM reading its product's agents.md
           -> outputs/pageindex/catalog.json (one entry per circular)
-          -> outputs/pageindex/library/**/agents.md (one guide per folder)
+          -> library/**/agents.md (one guide per folder)
 
     Querying (query.py / pipeline.py):
       Question
@@ -442,7 +442,7 @@ calls. `corpus_tree.json` is left on disk and can be deleted afterwards.
 ### The agents.md library
 
 Every time the catalog is saved, its circulars are written as folders
-under `outputs/pageindex/library/`, each with an `agents.md` guide that
+under `library/`, each with an `agents.md` guide that
 says where to go next:
 
     library/

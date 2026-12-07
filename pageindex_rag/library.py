@@ -1,6 +1,6 @@
 """Topic-first library of agents.md routing guides: the retrieval index.
 
-    outputs/pageindex/library/
+    library/
       agents.md                     which product folder to go into
       upi/agents.md                 which topic folder to go into
       upi/<topic>/agents.md         the topic's circulars by financial year, numbered,
@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 from . import financial_year as fy
+from .config import LARGE_CONTEXT_TOKENS, PipelineConfig
 from .models import CatalogEntry
 from .topics import RUPAY_TOPIC_KEYWORDS, SUBTOPIC_KEYWORDS, TOPIC_KEYWORDS, UPI_TOPIC_KEYWORDS, topic_subtopics
 
@@ -80,6 +81,10 @@ RECENT_PER_TOPIC = 3
 # description for about 90% of circulars; the facts a question names (an MCC code, a
 # date, a limit) are often near its end. A guide longer than one prompt is read in parts.
 SUMMARY_CHARS = 420
+
+
+def _choice_limit(config: PipelineConfig, default: int) -> int:
+    return default + 1 if config.llm.context_tokens >= LARGE_CONTEXT_TOKENS else default
 
 _CHOICE_HEADING = re.compile(r"^###\s+(\d+)\.\s+\[(.+?)\]\(([^)]+?)/agents\.md\)", re.MULTILINE)
 _CIRCULAR_LINE = re.compile(r"^(\d+)\.\s.*\(`([^`]+)`\)\s*$")
@@ -209,6 +214,29 @@ def topic_guide_parts(path: Path, budget_chars: int) -> List[str]:
     if any(not item.startswith("### ") for item in current):
         parts.append(head + "\n".join(current))
     return parts
+
+
+def read_placements(library_dir: Path) -> Dict[str, Tuple[List[str], List[str]]]:
+    """(topics, subtopics) by doc_id, as the guides list them. Only folders a guide
+    names are read, so a folder no longer listed places nothing."""
+    library_dir = Path(library_dir)
+    found: Dict[str, Tuple[List[str], List[str]]] = {}
+
+    def add(guide: Path, topic: str, subtopic: str = "") -> None:
+        for doc_id in read_circulars(guide).values():
+            topics, subtopics = found.setdefault(doc_id, ([], []))
+            if topic not in topics:
+                topics.append(topic)
+            if subtopic and subtopic not in subtopics:
+                subtopics.append(subtopic)
+
+    for _, _, product in read_choices(library_dir / GUIDE_NAME):
+        for _, topic, folder in read_choices(library_dir / product / GUIDE_NAME):
+            guide = library_dir / product / folder / GUIDE_NAME
+            add(guide, topic)
+            for _, subtopic, sub_folder in read_choices(guide):
+                add(guide.parent / sub_folder / GUIDE_NAME, topic, subtopic)
+    return found
 
 
 # ---------------------------------------------------------------- writing guides
@@ -538,7 +566,7 @@ class LibraryNavigator:
 
         for product in route.products:
             guide = self.library_dir / product / GUIDE_NAME
-            picked, reason = self.choose(guide, subject, _QUESTION_TASK, MAX_TOPICS)
+            picked, reason = self.choose(guide, subject, _QUESTION_TASK, _choice_limit(self.config, MAX_TOPICS))
             route.steps.append({"guide": f"{product}/{GUIDE_NAME}", "chosen": [t for t, _ in picked],
                                 "reason": reason})
             for topic, folder in picked:
@@ -547,7 +575,9 @@ class LibraryNavigator:
                     route.topics.append((product, topic, folder))
                     continue
                 # A split topic: one more level, its subtopics.
-                subs, reason = self.choose(topic_guide, subject, _QUESTION_TASK, MAX_SUBTOPICS)
+                subs, reason = self.choose(
+                    topic_guide, subject, _QUESTION_TASK, _choice_limit(self.config, MAX_SUBTOPICS)
+                )
                 route.steps.append({"guide": f"{product}/{folder}/{GUIDE_NAME}", "chosen": [s for s, _ in subs],
                                     "reason": reason})
                 route.topics += [(product, f"{topic} > {sub}", f"{folder}/{sub_folder}") for sub, sub_folder in subs]
@@ -635,7 +665,7 @@ class LibraryNavigator:
             f"summary: {_clip(description, 700)}"
         )
         allowed = set(product_topics(product))
-        picked, _ = self.choose(guide, text, _PLACE_TASK, MAX_TOPICS)
+        picked, _ = self.choose(guide, text, _PLACE_TASK, _choice_limit(self.config, MAX_TOPICS))
         return [topic for topic, _ in picked if topic in allowed]
 
     def place_subtopics(
@@ -655,7 +685,7 @@ class LibraryNavigator:
             guide = self.topic_guide(product, topic_slug(topic))
             if not allowed or not guide.exists():
                 continue
-            picked, _ = self.choose(guide, text, _PLACE_TASK, MAX_SUBTOPICS)
+            picked, _ = self.choose(guide, text, _PLACE_TASK, _choice_limit(self.config, MAX_SUBTOPICS))
             found += [sub for sub, _ in picked if sub in allowed and sub not in found]
         return found
 

@@ -1,7 +1,7 @@
 # UPI circulars
 <!-- Generated from the catalog each time it is saved. Edit only the text between the routing-rules markers; it is kept. -->
 
-214 UPI circulars in 16 topics. A circular can be in more than one topic. Choose the topic folder(s) that hold the circular for the question.
+215 UPI circulars in 16 topics. A circular can be in more than one topic. Choose the topic folder(s) that hold the circular for the question.
 
 ## Routing rules
 
@@ -26,14 +26,14 @@ Covers: dispute, disputes, chargeback, reconciliation, refund, complaint, compla
 Recent: NPCI/UPI/OC-128A/2026-27 Addendum to OC-128 Extension of additional response codes under…; NPCI/UPI/OC-227A/2026-27 Addendum to UPI OC 227 — “MyUPI” - AI powered Support for UPI…; NPCI/UPI/OC No. 208C/2026 — 27 Addendum to OC 208, 208A & 208B — Implementation of NRP & PRD process….
 
 ### 3. [Authentication & security](authentication-security/agents.md)
-30 circulars, FY 2016-17 to FY 2026-27.
+31 circulars, FY 2016-17 to FY 2026-27.
 Covers: authentication, authentic, 2fa, upi pin, biometric, aadhaar otp, security, fraud, safeguarding user information.
-Recent: NPCI/UPI/OC-234/2026-27 Safeguarding User Information in UPI; NPCI/UPI/OC-234/2026-27 Safeguarding User Information in UPI; NPCI/UPHOC No. 235/2026-27 Revision of Turnaround Time (TAT) for Responding to Fraud and Wrong….
+Recent: NPCI/UPI/OC-234/2026-27 Safeguarding User Information in UPI; UPI Consolidated Circular_3970.pdf UPI Consolidated Circular_3970; NPCI/UPI/OC-234/2026-27 Safeguarding User Information in UPI.
 
 ### 4. [Merchant acceptance & QR](merchant-acceptance-qr/agents.md)
-39 circulars, FY 2016-17 to FY 2026-27.
+40 circulars, FY 2016-17 to FY 2026-27.
 Covers: merchant, merchants, mcc, qr code, bharat qr, acquiring, p2m, p2pm.
-Recent: NPCI/UPI/OC-232/2026-27 Classification of MCC for Gift Card/ Voucher Purchase Transactions; NPCI/UPI/OC-186A/2026-27 Enhancement - UPI Tap & Pay on Point of Sale (PoS); NPCI/UPI/OC-100B/2026-27 Addendum to “Mandatory Brand Guidelines for BHIM UPI Merchant QR….
+Recent: UPI Consolidated Circular_3970.pdf UPI Consolidated Circular_3970; NPCI/UPI/OC-232/2026-27 Classification of MCC for Gift Card/ Voucher Purchase Transactions; NPCI/UPI/OC-186A/2026-27 Enhancement - UPI Tap & Pay on Point of Sale (PoS).
 
 ### 5. [Onboarding & participants](onboarding-participants/agents.md)
 35 circulars, FY 2016-17 to FY 2025-26.
@@ -56,9 +56,9 @@ Covers: international, cross border, upi global, foreign inward remittance, fir 
 Recent: NPCI/UPI/OC-177A/2026-27 Addendum to UPI Global Acceptance Limits and Country Code Enablement; NPCI/UPI/OC-161A/2026-27 Addition of New Countries to the List of Permitted International…; NPCI/UPI/OC — 76C/2025-26 Addendum to NPCI/UPI/2024-25/0C76 - Revision in transaction limits….
 
 ### 9. [Limits & transaction categories](limits-transaction-categories/agents.md)
-40 circulars, FY 2016-17 to FY 2026-27.
+41 circulars, FY 2016-17 to FY 2026-27.
 Covers: limit, limits, volume cap, transaction category, transaction categories, p2p, p2m, p2pm.
-Recent: NPCI/UPI/OC-232/2026-27 Classification of MCC for Gift Card/ Voucher Purchase Transactions; NPCI/UPI/OC-186A/2026-27 Enhancement - UPI Tap & Pay on Point of Sale (PoS); NPCI/UPI/OC-177A/2026-27 Addendum to UPI Global Acceptance Limits and Country Code Enablement.
+Recent: UPI Consolidated Circular_3970.pdf UPI Consolidated Circular_3970; NPCI/UPI/OC-232/2026-27 Classification of MCC for Gift Card/ Voucher Purchase Transactions; NPCI/UPI/OC-186A/2026-27 Enhancement - UPI Tap & Pay on Point of Sale (PoS).
 
 ### 10. [Credit on UPI](credit-on-upi/agents.md)
 8 circulars, FY 2018-19 to FY 2025-26.
@@ -78,7 +78,7 @@ Recent: NPCI/ UPI/OC No. 229A/2026 — 2027 Implementation of Revised ISD-GSTIN 
 ### 13. [Cash withdrawal & deposits](cash-withdrawal-deposits/agents.md)
 3 circulars, FY 2022-23 to FY 2025-26.
 Covers: cash withdrawal, cash deposit, atm, iccw, microatm, cash recycler.
-Recent: NPCI/UPI/OC-225/2025-26 Enabling Cash Withdrawal through MicroATM using UPI at Business…; NPCI/UPI/OC No. 204/2024-25 Enablement of Interoperable Cash Deposit using UPI at Cash…; NPCI/UPI/OC No.150/2022-23 Enablement of Interoperable Card-less Cash Withdrawal (ICCW)….
+Recent: NPCI/UPI/OC-225/2025-26 Enabling Cash Withdrawal through MicroATM using UPI at Business…; NPCI/UPI/OC No.204/2024-25 Enablement of Interoperable Cash Deposit using UPI at Cash…; NPCI/UPI/OC No.150/2022-23 Enablement of Interoperable Card-less Cash Withdrawal (ICCW)….
 
 ### 14. [Branding & customer experience](branding-customer-experience/agents.md)
 26 circulars, FY 2016-17 to FY 2026-27.

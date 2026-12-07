@@ -12,7 +12,8 @@ from typing import List, Dict, Optional
 from . import financial_year as fy
 from .archives import name_inside
 from .circular_ids import circular_keys, first_circular_key, split_key
-from .library import product_topics, write_library
+from .config import PROJECT_ROOT
+from .library import product_topics, read_placements, write_library
 from .models import DocumentTree, CatalogEntry
 from .rule_registry import RuleRegistry
 from .topics import (
@@ -318,14 +319,21 @@ class PageIndexCatalog:
     """Manage document trees, the catalog of every indexed circular (catalog.json),
     and the library of agents.md guides written from it (library.py)."""
 
-    def __init__(self, output_dir: Path):
+    def __init__(self, output_dir: Path, library_dir: Optional[Path] = None):
         self.output_dir = Path(output_dir)
         self.trees_dir = self.output_dir / "trees"
         self.catalog_path = self.output_dir / "catalog.json"
         self.rule_registry = RuleRegistry(self.output_dir / "rule_registry.json")
         # Where versions 2 to 8 kept the catalog; read once when catalog.json is missing.
         self.legacy_corpus_tree_path = self.output_dir / "corpus_tree.json"
-        self.library_dir = self.output_dir / "library"
+        # The project's own index uses the library/ folder at the project root. Any
+        # other output folder (a trial run, a test) keeps its guides to itself, so
+        # its partial catalog cannot overwrite the project's library.
+        if library_dir is None:
+            default_output = PROJECT_ROOT / "outputs" / "pageindex"
+            is_default = self.output_dir.resolve() == default_output.resolve()
+            library_dir = PROJECT_ROOT / "library" if is_default else self.output_dir / "library"
+        self.library_dir = Path(library_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.trees_dir.mkdir(parents=True, exist_ok=True)
 
@@ -385,13 +393,16 @@ class PageIndexCatalog:
         )
 
         entries = {e.doc_id: e for e in self.load_catalog()}
-        if routed_topics is None and entry.doc_id in entries:
-            routed_topics = entries[entry.doc_id].routed_topics
-        if routed_subtopics is None and entry.doc_id in entries:
-            routed_subtopics = entries[entry.doc_id].routed_subtopics
+        # Indexing again only adds topics: those of the catalog entry, or of the
+        # library when the catalog has none, are kept along with any new ones.
+        previous = entries.get(entry.doc_id)
+        kept_topics = previous.routed_topics if previous else []
+        kept_subtopics = previous.routed_subtopics if previous else []
+        if not kept_topics:
+            kept_topics, kept_subtopics = read_placements(self.library_dir).get(entry.doc_id, ([], []))
         entry = entry.model_copy(update={
-            "routed_topics": list(routed_topics or []),
-            "routed_subtopics": list(routed_subtopics or []),
+            "routed_topics": list(dict.fromkeys([*kept_topics, *(routed_topics or [])])),
+            "routed_subtopics": list(dict.fromkeys([*kept_subtopics, *(routed_subtopics or [])])),
         })
         entries[entry.doc_id] = entry
         self.save_catalog(list(entries.values()))

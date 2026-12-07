@@ -130,7 +130,7 @@ def test_retrieval_adds_verified_related_circular_and_records_it(tmp_path):
     retriever.navigator.route = lambda query: SimpleNamespace(products=["upi"], topics=[], steps=[])
     retriever.navigator.index_terms = lambda query: []
     retriever.navigator.choose_circulars = lambda query, route, max_docs, index_listing: (["A"], [])
-    retriever._search_selected = lambda query, docs: ([], {})
+    retriever._search_selected = lambda query, docs, entries_by_id=None: ([], {})
 
     result = retriever.retrieve("What is the current limit under OC 10?")
 

@@ -22,13 +22,13 @@ catalog.link_addenda), so a rule and its later change are read together.
 import json
 import logging
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from . import financial_year as fy
 from .answerer import ANSWER_SYSTEM_PROMPT, format_page_block
 from .catalog import PageIndexCatalog, citation_label, entry_circular_keys, guide_label, has_own_number
 from .circular_ids import circular_keys
-from .config import PipelineConfig
+from .config import LARGE_CONTEXT_TOKENS, PipelineConfig
 from .library import LibraryNavigator, one_line_summary, read_circulars
 from .llm_client import LLMClient
 from .models import CatalogEntry, DocumentTree, RetrievedNode, RetrievalResult
@@ -50,6 +50,45 @@ PROMPT_OVERHEAD_TOKENS = 48
 MAX_LINKED_PER_DOC = 2
 MAX_LINKED_EXTRA = 2
 MAX_RULE_LINKED_EXTRA = 4
+# With a large context, a whole amendment chain is read and long answers
+# (tables, timelines) have room.
+LARGE_ANSWER_REPLY_TOKENS = 2000
+LARGE_MAX_LINKED_PER_DOC = 6
+LARGE_MAX_LINKED_EXTRA = 6
+# Other years of a yearly document added to a comparison question.
+MAX_COMPARISON_YEARS = 3
+
+_COMPARISON_RE = re.compile(
+    r"\b(?:compar\w*|differences?|differ(?:s|ed)?|chang(?:e|ed|es) (?:since|from|over|between)|"
+    r"(?:how|what) (?:has|have|did) .{0,80}?chang\w*|over (?:time|the years)|year[- ]on[- ]year|"
+    r"history of|timeline of|evol\w+|versus|vs\.?)(?!\w)",
+    re.IGNORECASE,
+)
+
+
+def is_comparison(query: str) -> bool:
+    """True for a question about how something differs or changed across circulars."""
+    return bool(_COMPARISON_RE.search(query or ""))
+
+
+# A compound question is routed one part at a time, so that one part does not take
+# every topic and circular choice. The pattern only decides whether to ask the model.
+MAX_QUESTION_PARTS = 3
+MAX_DOCS_PER_PART = 3
+_MAYBE_COMPOUND_RE = re.compile(
+    r",\s*and\b|;|\?.+\?|\band\s+(?:also\s+)?(?:(?:from|by|to|on|until|in|with|for)\s+)?"
+    r"(?:what|how|when|who|which|why|where)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+
+SPLIT_PROMPT = """You split a user question about NPCI UPI and RuPay circulars into its separate questions.
+Split only when it asks about unrelated things that different circulars would answer. Keep it whole
+when its parts are about one thing (a limit and its effective date, a comparison, a before and after).
+Write each part so it can be understood on its own: keep product names, circular numbers, scheme
+names and years it depends on. Add nothing the question does not say.
+
+Return ONLY valid JSON:
+{"questions": ["first question", "second question"]}"""
 
 
 STAGE2_TREE_SEARCH_PROMPT = """You are performing PageIndex vectorless tree search inside an NPCI UPI or RuPay circular.
@@ -94,6 +133,87 @@ class VectorlessRetriever:
         self.navigator.llm = client
 
     def retrieve(self, query: str) -> RetrievalResult:
+        parts = self._split_question(query)
+        if len(parts) < 2:
+            return self._retrieve_one(query, self.config.retrieval.max_docs_to_retrieve)
+        max_docs = min(self.config.retrieval.max_docs_to_retrieve, MAX_DOCS_PER_PART)
+        return self._merge_parts(query, parts, [self._retrieve_one(part, max_docs) for part in parts])
+
+    def _split_question(self, query: str) -> List[str]:
+        """The separate questions in a compound one, else the question itself."""
+        if not _MAYBE_COMPOUND_RE.search(query):
+            return [query]
+        try:
+            result = self.llm.chat_json(
+                messages=[{"role": "system", "content": SPLIT_PROMPT}, {"role": "user", "content": query}],
+                model=self.config.llm.effective_query_model,
+            )
+        except Exception as exc:
+            logger.warning("Splitting the question failed (%s); reading it whole", exc)
+            return [query]
+        found = result.get("questions") if isinstance(result, dict) else None
+        if not isinstance(found, list):
+            return [query]
+        parts = [part.strip() for part in found if isinstance(part, str) and part.strip()]
+        return parts if 2 <= len(parts) <= MAX_QUESTION_PARTS else [query]
+
+    def _merge_parts(self, query: str, parts: List[str], results: List[RetrievalResult]) -> RetrievalResult:
+        """One result for the whole question, taking from each part in turn."""
+        def in_turn(lists, key):
+            merged: Dict[Any, Any] = {}
+            for rank in range(max((len(items) for items in lists), default=0)):
+                for items in lists:
+                    if rank < len(items):
+                        merged.setdefault(key(items[rank]), items[rank])
+            return list(merged.values())
+
+        selected_docs = in_turn([r.selected_docs for r in results], lambda d: d["doc_id"])
+        nodes = in_turn([r.retrieved_nodes for r in results], lambda n: (n.doc_id, n.node_id))
+
+        # Each part's pages by circular; the circulars are then taken from each part
+        # in turn, and fit_pages takes their pages in turn.
+        per_part: List[List[List[Dict[str, Any]]]] = []
+        for result in results:
+            by_doc: Dict[str, List[Dict[str, Any]]] = {}
+            for page in result.pages_context:
+                by_doc.setdefault(page["doc_id"], []).append(page)
+            per_part.append(list(by_doc.values()))
+        doc_pages: Dict[str, Dict[int, Dict[str, Any]]] = {}
+        for rank in range(max((len(docs) for docs in per_part), default=0)):
+            for docs in per_part:
+                if rank < len(docs):
+                    for page in docs[rank]:
+                        doc_pages.setdefault(page["doc_id"], {}).setdefault(page["page_number"], page)
+        pages_context = self._pack_pages_context(query, [list(pages.values()) for pages in doc_pages.values()])
+
+        traces = [r.reasoning_trace for r in results]
+        navigation: Dict[str, Any] = {}
+        for trace in traces:
+            for name, values in trace.get("navigation", {}).items():
+                known = navigation.setdefault(name, [])
+                known.extend(v for v in values if v not in known)
+        stage2: Dict[str, Any] = {}
+        for trace in traces:
+            stage2.update(trace.get("stage2_tree_search", {}))
+        return RetrievalResult(
+            query=query,
+            selected_docs=selected_docs,
+            retrieved_nodes=nodes,
+            pages_context=pages_context,
+            reasoning_trace={
+                "question_parts": parts,
+                "navigation": navigation,
+                "query_intent": {
+                    "kind": "current_rule" if any(
+                        t.get("query_intent", {}).get("kind") == "current_rule" for t in traces) else "topic",
+                    "compare": any(t.get("query_intent", {}).get("compare") for t in traces),
+                },
+                "rule_registry": self.catalog.rule_context([d["doc_id"] for d in selected_docs]),
+                "stage2_tree_search": stage2,
+            },
+        )
+
+    def _retrieve_one(self, query: str, max_docs: int) -> RetrievalResult:
         entries = self.catalog.load_catalog()
         if not entries:
             raise ValueError(
@@ -101,7 +221,6 @@ class VectorlessRetriever:
                 "Run batch_index.py or pipeline.index_pdf() first."
             )
         entries_by_id = {entry.doc_id: entry for entry in entries}
-        max_docs = self.config.retrieval.max_docs_to_retrieve
 
         # A circular named by number is read directly; navigation fills the rest.
         named_keys = circular_keys(query)
@@ -138,11 +257,17 @@ class VectorlessRetriever:
         doc_ids = [doc_id for doc_id in doc_ids if doc_id in entries_by_id]
         rule_linked_from = {doc_id: origin for doc_id, origin in rule_linked_from.items()
                             if doc_id in entries_by_id}
+        large = self.config.llm.context_tokens >= LARGE_CONTEXT_TOKENS
+        compare = large and is_comparison(query)
+        comparison_from: Dict[str, str] = {}
+        if compare:
+            doc_ids, comparison_from = add_series_years(doc_ids, entries_by_id, MAX_COMPARISON_YEARS)
         doc_ids, linked_from = add_linked(
             doc_ids,
             entries_by_id,
-            MAX_LINKED_PER_DOC,
-            max_docs + MAX_LINKED_EXTRA + MAX_RULE_LINKED_EXTRA,
+            LARGE_MAX_LINKED_PER_DOC if large else MAX_LINKED_PER_DOC,
+            max_docs + (LARGE_MAX_LINKED_EXTRA if large else MAX_LINKED_EXTRA)
+            + MAX_RULE_LINKED_EXTRA + len(comparison_from),
         )
         from_index = {d for d in chosen if d in index_hits}
 
@@ -155,6 +280,8 @@ class VectorlessRetriever:
                 return f"verified rule relationship to {name(rule_linked_from[doc_id])}"
             if doc_id in linked_from:
                 return f"linked by number to {name(linked_from[doc_id])}"
+            if doc_id in comparison_from:
+                return f"another year of {name(comparison_from[doc_id])}, for comparison"
             if doc_id in series_from:
                 return f"year named in the question, in place of {name(series_from[doc_id])}"
             if doc_id in named:
@@ -177,7 +304,11 @@ class VectorlessRetriever:
             for doc_id in read_circulars(self.navigator.topic_guide(product, folder)).values()
         }
 
-        selections, stage2_trace = self._search_selected(query, selected_docs)
+        selections, stage2_trace = self._search_selected(query, selected_docs, entries_by_id)
+        whole_document_ids = {
+            doc_id for doc_id, trace in stage2_trace.items()
+            if trace["selected_node_ids"] == ["all-pages"]
+        }
         trace: Dict[str, Any] = {
             "navigation": {
                 "products": route.products,
@@ -195,14 +326,17 @@ class VectorlessRetriever:
                 "kind": "current_rule"
                 if re.search(r"\b(latest|currently|current|in force|applicable now|as of today|as of now)\b",
                              query, re.IGNORECASE)
-                else "topic"
+                else "topic",
+                "compare": compare,
             },
             "rule_registry": self.catalog.rule_context(doc_ids),
             "stage2_tree_search": stage2_trace,
         }
 
         retrieved_nodes, doc_pages = self._collect_doc_pages(selections, entries_by_id)
-        pages_context = self._pack_pages_context(query, doc_pages)
+        pages_context = self._pack_pages_context(query, doc_pages, whole_document_ids)
+        if large:
+            pages_context = oldest_first_within_chains(pages_context, entries_by_id)
         return RetrievalResult(
             query=query,
             selected_docs=selected_docs,
@@ -224,7 +358,24 @@ class VectorlessRetriever:
 
             # Pages in the order the nodes were ranked, without repeats.
             page_order: List[int] = []
+            available_pages = {page.page_number for page in tree.pages}
             for item in selected_node_items:
+                if item.get("all_pages"):
+                    for node in tree.structure:
+                        retrieved_nodes.append(
+                            RetrievedNode(
+                                doc_id=doc_id,
+                                circular_number=label,
+                                filename=tree.metadata.filename,
+                                node_id=node.node_id,
+                                title=node.title,
+                                start_index=node.start_index,
+                                end_index=node.end_index,
+                                reason=item.get("reason", ""),
+                            )
+                        )
+                    page_order.extend(page.page_number for page in tree.pages)
+                    continue
                 node = tree.find_node(item["node_id"])
                 if not node:
                     continue
@@ -240,7 +391,15 @@ class VectorlessRetriever:
                         reason=item.get("reason", ""),
                     )
                 )
-                for p in range(node.start_index, node.end_index + 1):
+                candidates = []
+                if self._neighboring_pages_enabled and node.start_index > 1:
+                    candidates.append(node.start_index - 1)
+                candidates.extend(range(node.start_index, node.end_index + 1))
+                if self._neighboring_pages_enabled:
+                    candidates.append(node.end_index + 1)
+                for p in candidates:
+                    if p not in available_pages:
+                        continue
                     if p not in page_order:
                         page_order.append(p)
 
@@ -267,13 +426,40 @@ class VectorlessRetriever:
             doc_pages.append(items)
         return retrieved_nodes, doc_pages
 
-    def _pack_pages_context(self, query: str, doc_pages: List[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+    @property
+    def _answer_reply_tokens(self) -> int:
+        if self.config.llm.context_tokens >= LARGE_CONTEXT_TOKENS:
+            return LARGE_ANSWER_REPLY_TOKENS
+        return ANSWER_REPLY_TOKENS
+
+    @property
+    def _neighboring_pages_enabled(self) -> bool:
+        return self.config.llm.context_tokens >= LARGE_CONTEXT_TOKENS
+
+    def _pack_pages_context(
+        self, query: str, doc_pages: List[List[Dict[str, Any]]], preferred_doc_ids: Optional[Set[str]] = None
+    ) -> List[Dict[str, Any]]:
         answer_budget = char_budget(
-            self.config.llm.context_tokens, ANSWER_SYSTEM_PROMPT, query, reply_tokens=ANSWER_REPLY_TOKENS
+            self.config.llm.context_tokens, ANSWER_SYSTEM_PROMPT, query, reply_tokens=self._answer_reply_tokens
         )
-        return fit_pages(
-            doc_pages, self.config.retrieval.max_total_pages_in_context, answer_budget
-        )
+        if preferred_doc_ids:
+            preferred_pages: List[Dict[str, Any]] = []
+            remaining_doc_pages = []
+            remaining_budget = answer_budget
+            remaining_page_limit = self.config.retrieval.max_total_pages_in_context
+            for pages in doc_pages:
+                if not pages or pages[0]["doc_id"] not in preferred_doc_ids:
+                    remaining_doc_pages.append(pages)
+                    continue
+                page_chars = sum(len(format_page_block(page)) + 2 for page in pages)
+                if len(pages) <= remaining_page_limit and page_chars <= remaining_budget:
+                    preferred_pages.extend(pages)
+                    remaining_page_limit -= len(pages)
+                    remaining_budget -= page_chars
+                else:
+                    remaining_doc_pages.append(pages)
+            return preferred_pages + fit_pages(remaining_doc_pages, remaining_page_limit, remaining_budget)
+        return fit_pages(doc_pages, self.config.retrieval.max_total_pages_in_context, answer_budget)
 
     def retry_retrieve(self, query: str, initial: RetrievalResult, max_extra_docs: int = 2) -> Optional[RetrievalResult]:
         """Run one targeted recovery pass across the full term index when initial context was insufficient."""
@@ -302,7 +488,7 @@ class VectorlessRetriever:
             }
             for hit in hits
         ]
-        extra_selections, extra_stage2 = self._search_selected(query, extra_docs)
+        extra_selections, extra_stage2 = self._search_selected(query, extra_docs, entries_by_id)
         extra_nodes, extra_doc_pages = self._collect_doc_pages(extra_selections, entries_by_id)
         if not any(extra_doc_pages):
             return None
@@ -337,7 +523,9 @@ class VectorlessRetriever:
             reasoning_trace=trace,
         )
 
-    def _search_selected(self, query: str, selected_docs: List[Dict[str, Any]]):
+    def _search_selected(
+        self, query: str, selected_docs: List[Dict[str, Any]], entries_by_id: Optional[Dict[str, CatalogEntry]] = None
+    ):
         """Tree search in each selected circular: (selections, trace by doc_id)."""
         selections = []
         stage2_trace: Dict[str, Any] = {}
@@ -348,14 +536,50 @@ class VectorlessRetriever:
             except FileNotFoundError:
                 logger.warning("Selected doc_id '%s' not found on disk, skipping.", doc_id)
                 continue
-            selected_node_items, tree_thinking = self._search_document_tree(query, tree)
+            entry = entries_by_id.get(doc_id) if entries_by_id else None
+            if self._can_read_whole_document(query, tree, entry):
+                selected_node_items = [{"node_id": "", "reason": "Entire short circular included", "all_pages": True}]
+                tree_thinking = "The short circular fits in the available answer context; all pages were included."
+            else:
+                selected_node_items, tree_thinking = self._search_document_tree(query, tree)
             stage2_trace[doc_id] = {
                 "circular_number": tree.metadata.circular_number,
                 "thinking": tree_thinking,
-                "selected_node_ids": [n["node_id"] for n in selected_node_items],
+                "selected_node_ids": [
+                    "all-pages" if n.get("all_pages") else n["node_id"] for n in selected_node_items
+                ],
             }
             selections.append((doc_id, tree, selected_node_items))
         return selections, stage2_trace
+
+    def _can_read_whole_document(
+        self, query: str, tree: DocumentTree, entry: Optional[CatalogEntry]
+    ) -> bool:
+        if not self._neighboring_pages_enabled or not tree.pages:
+            return False
+        page_numbers = sorted(page.page_number for page in tree.pages)
+        page_count = tree.metadata.page_count or len(page_numbers)
+        if page_numbers != list(range(1, page_count + 1)):
+            return False
+        if page_count > self.config.retrieval.max_total_pages_in_context:
+            return False
+
+        answer_budget = char_budget(
+            self.config.llm.context_tokens, ANSWER_SYSTEM_PROMPT, query, reply_tokens=self._answer_reply_tokens
+        )
+        label = citation_label(entry) if entry else tree.metadata.circular_number
+        date = ((entry.date if entry else "") or tree.metadata.date) or "N/A"
+        total_chars = sum(
+            len(format_page_block({
+                "circular_number": label or tree.metadata.filename,
+                "date": date,
+                "filename": tree.metadata.filename,
+                "page_number": page.page_number,
+                "text": page.text,
+            })) + 2
+            for page in tree.pages
+        )
+        return total_chars <= answer_budget
 
     def _search_document_tree(
         self, query: str, tree: DocumentTree
@@ -458,6 +682,58 @@ def pick_series_year(
         if target != doc_id and target not in doc_ids:
             replaced[target] = doc_id
     return result, replaced
+
+
+def add_series_years(
+    doc_ids: List[str], entries_by_id: Dict[str, Any], per_doc: int
+) -> Tuple[List[str], Dict[str, str]]:
+    """doc_ids with up to per_doc other years of each yearly document after it, and
+    which chosen document brought each."""
+    result: List[str] = []
+    added: Dict[str, str] = {}
+    for doc_id in doc_ids:
+        if doc_id not in result:
+            result.append(doc_id)
+        entry = entries_by_id.get(doc_id)
+        others = [d for d in (entry.series_doc_ids if entry else [])
+                  if d in entries_by_id and d not in doc_ids and d not in result]
+        for other in others[:per_doc]:
+            result.append(other)
+            added[other] = doc_id
+    return result, added
+
+
+def oldest_first_within_chains(
+    pages: List[Dict[str, Any]], entries_by_id: Dict[str, Any]
+) -> List[Dict[str, Any]]:
+    """The chosen pages with each chain (a circular, its addenda and other years)
+    together and in financial-year then number order, so changes read forwards.
+    Chains stay in the order they were first chosen; no page is added or dropped."""
+    chain_of: Dict[str, int] = {}
+    for number, doc_id in enumerate(dict.fromkeys(p["doc_id"] for p in pages)):
+        if doc_id in chain_of:
+            continue
+        todo = [doc_id]
+        while todo:
+            current = todo.pop()
+            if current in chain_of:
+                continue
+            chain_of[current] = number
+            entry = entries_by_id.get(current)
+            if entry:
+                todo += list(entry.linked_doc_ids) + list(entry.series_doc_ids)
+
+    def key(page: Dict[str, Any]):
+        entry = entries_by_id.get(page["doc_id"])
+        year = entry.financial_year if entry else ""
+        number = (entry.circular_number if entry else "") or ""
+        # "OC 94" sorts before its addendum "OC 94A".
+        match = re.search(r"(\d+)\s*([A-Z])?(?![\w])", number.split("/20")[0])
+        order = (int(match.group(1)), match.group(2) or "") if match else (0, "")
+        return (chain_of[page["doc_id"]], fy.sort_key(year) if year else fy.sort_key(fy.UNDATED),
+                order, page["doc_id"], page["page_number"])
+
+    return sorted(pages, key=key)
 
 
 def add_linked(

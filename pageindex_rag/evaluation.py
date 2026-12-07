@@ -30,6 +30,9 @@ class ExpectedSource(BaseModel):
 
     doc_id: str
     pages: List[int] = Field(default_factory=list)
+    # Sources with one group are alternatives; every group must be found (one
+    # group per part of a question that spans several topics).
+    group: int = 0
 
 
 class EvalQuestion(BaseModel):
@@ -38,7 +41,7 @@ class EvalQuestion(BaseModel):
     id: str
     question: str
     expected: List[ExpectedSource] = Field(
-        ..., min_length=1, description="Any one of these sources counts as correct"
+        ..., min_length=1, description="Any one source of each group counts as correct"
     )
     must_include: List[List[str]] = Field(
         default_factory=list,
@@ -55,6 +58,19 @@ class EvalQuestion(BaseModel):
     @property
     def expected_pages(self) -> Set[Tuple[str, int]]:
         return {(source.doc_id, page) for source in self.expected for page in source.pages}
+
+    def covers_docs(self, doc_ids: Set[str]) -> bool:
+        """True when doc_ids holds a source of every group."""
+        found = {source.group for source in self.expected if source.doc_id in doc_ids}
+        return found == {source.group for source in self.expected}
+
+    def covers_pages(self, pages: Set[Tuple[str, int]]) -> bool:
+        """True when pages holds an expected page of every group."""
+        found = {
+            source.group for source in self.expected
+            if any((source.doc_id, page) in pages for page in source.pages)
+        }
+        return found == {source.group for source in self.expected}
 
 
 def load_questions(path: Path) -> List[EvalQuestion]:
@@ -164,7 +180,6 @@ def score_retrieval(question: EvalQuestion, retrieval: RetrievalResult) -> Dict[
     candidates = set(navigation.get("candidate_doc_ids", []))
     stage1_rank = _first_rank(selected_ids, question.expected_doc_ids)
 
-    expected_pages = question.expected_pages
     node_pages = {
         (node.doc_id, page)
         for node in retrieval.retrieved_nodes
@@ -172,20 +187,20 @@ def score_retrieval(question: EvalQuestion, retrieval: RetrievalResult) -> Dict[
     }
     context_pages = {(item["doc_id"], item["page_number"]) for item in retrieval.pages_context}
 
-    recall_at_5 = bool(set(selected_ids[:5]) & question.expected_doc_ids)
-    recall_at_10 = bool(set(selected_ids[:10]) & question.expected_doc_ids)
+    recall_at_5 = question.covers_docs(set(selected_ids[:5]))
+    recall_at_10 = question.covers_docs(set(selected_ids[:10]))
     precision_at_5 = (
         len(set(selected_ids[:5]) & question.expected_doc_ids) / min(5, len(selected_ids[:5]))
         if selected_ids else 0.0
     )
     return {
         "navigation_topics": navigation.get("topics", []),
-        "navigation_hit": bool(candidates & question.expected_doc_ids),
+        "navigation_hit": question.covers_docs(candidates),
         "selected_doc_ids": selected_ids,
-        "stage1_hit": stage1_rank is not None,
+        "stage1_hit": question.covers_docs(set(selected_ids)),
         "stage1_rank": stage1_rank,
-        "stage2_hit": bool(node_pages & expected_pages),
-        "context_hit": bool(context_pages & expected_pages),
+        "stage2_hit": question.covers_pages(node_pages),
+        "context_hit": question.covers_pages(context_pages),
         "retrieved_pages": sorted(f"{doc_id}#p{page}" for doc_id, page in node_pages),
         "context_page_count": len(context_pages),
         "mrr": (1.0 / stage1_rank) if stage1_rank else 0.0,
@@ -209,7 +224,7 @@ def score_answer(question: EvalQuestion, result: QueryResult) -> Dict[str, Any]:
         "answer_generated": generated,
         "answer_correct": (generated and not missing) if question.must_include else None,
         "missing_facts": missing,
-        "citation_hit": bool(expected_citations),
+        "citation_hit": question.covers_pages(cited),
         "citation_precision": round(len(expected_citations) / len(cited), 3) if cited else 0.0,
         "citation_coverage": round(
             len(expected_citations) / len(question.expected_pages), 3

@@ -35,7 +35,7 @@ Recent: NPCI/ UPI/OC No. 213/2024 – 2025 Auto acceptance & rejection of charge
 ### 5. [Penalties and compliance](penalties-and-compliance/agents.md)
 4 circulars, FY 2021-22 to FY 2026-27.
 Covers: penalty, penalties, non compliance, waiver, interchange.
-Recent: NPCI/UPI/OC No. 239/2026-27 UPI — Process for Resolution of MCC Misclassification related disputes; NPCI/UPI/OC No.160/2022-23 Disabling Interchange Fee movement in dispute & adjustment life…; NPCIVUPH2022-23/OC.155 Process of handling NPCI compliance penalty waiver request for UPI..
+Recent: NPCI/UPI/OC No. 239/2026-27 UPI — Process for Resolution of MCC Misclassification related disputes; NPCI/UPI/OC No.160/2022-23 Disabling Interchange Fee movement in dispute & adjustment life…; UPI/OC No. 155 Process of handling NPCI compliance penalty waiver request for UPI..
 
 ### 6. [Other reconciliation and dispute circulars](other-reconciliation-and-dispute-circulars/agents.md)
 4 circulars, FY 2021-22 to FY 2023-24.

@@ -27,6 +27,13 @@ Guidelines:
 9. Never use prior knowledge to fill missing circular-specific details. If the retrieved pages do not contain enough evidence to answer, begin with "I could not verify this from the circular pages retrieved." and state clearly what is missing."""
 
 
+COMPARISON_INSTRUCTION = (
+    "This question compares circulars or asks how something changed. Give a table in date order, "
+    "oldest first, with one row per circular: date, circular, what it states, and a citation. "
+    "Say what differs between rows. If an earlier or later version is not in the pages, say so; "
+    "do not infer that one replaces another from its date."
+)
+
 # Start of the answer returned when the LLM could not produce one. The evaluation
 # uses it to tell a page dump from a generated answer.
 ANSWER_FALLBACK_PREFIX = "The local LLM is unavailable, so a synthesized answer could not be generated."
@@ -255,6 +262,8 @@ class GroundedAnswerer:
                 registry_lines.append(
                     "- This is a current-rule question. Do not infer current applicability from date order."
                 )
+            if retrieval.reasoning_trace.get("query_intent", {}).get("compare"):
+                registry_lines.append("\n" + COMPARISON_INSTRUCTION)
             user_prompt = (
                 f"Question: {query}\n\n"
                 f"Retrieved Circular Pages:\n\n" + "\n\n".join(context_blocks)

@@ -156,3 +156,15 @@ def test_shipped_question_set_loads():
     questions = load_questions(PROJECT_ROOT / "eval" / "questions.jsonl")
     assert len(questions) >= 50
     assert all(q.must_include for q in questions)
+
+
+def test_every_source_group_must_be_found():
+    question = _question(expected=[
+        {"doc_id": "a", "pages": [1], "group": 0},
+        {"doc_id": "b", "pages": [2], "group": 1},
+        {"doc_id": "c", "pages": [2], "group": 1},
+    ])
+    assert not question.covers_docs({"a"})
+    assert question.covers_docs({"a", "c"})
+    assert not question.covers_pages({("a", 1), ("b", 1)})
+    assert question.covers_pages({("a", 1), ("b", 2)})

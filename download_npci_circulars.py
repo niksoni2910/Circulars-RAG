@@ -359,4 +359,7 @@ def main():
 
 
 if __name__ == "__main__":
+    # A Windows console or pipe may use cp1252, which cannot print "₹".
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="replace")
     sys.exit(main())
