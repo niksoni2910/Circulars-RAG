@@ -4,11 +4,11 @@ import io
 import zipfile
 from pathlib import Path
 
-from pageindex_rag.archives import belongs_to_archive, unpack_pdfs, unpacked_name
+from pageindex_rag.ingestion.archives import belongs_to_archive, unpack_pdfs, unpacked_name
 from pageindex_rag.catalog import PageIndexCatalog
-from pageindex_rag.manifest_sync import plan_sync, unpacked_dir
+from pageindex_rag.ingestion.manifest_sync import plan_sync, unpacked_dir
 from pageindex_rag.models import CatalogEntry
-from pageindex_rag.pdf_extractor import make_doc_id
+from pageindex_rag.ingestion.pdf_extractor import make_doc_id
 
 ZIP_NAME = "RuPay - OC039 - FY25-26 - Facility to reset password_3785.zip"
 

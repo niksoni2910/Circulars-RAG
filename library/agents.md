@@ -18,8 +18,8 @@
 
 ### 1. [UPI](upi/agents.md)
 215 circulars in 16 topics, FY 2016-17 to FY 2026-27.
-Topics: Reconciliation & disputes; Limits & transaction categories; Merchant acceptance & QR; Onboarding & participants; APIs & technical standards; Authentication & security; Settlement & clearing; Branding & customer experience; General UPI; Mandate & recurring payments; UPI Lite, Circle & 123Pay; Routing & availability; International & cross-border; Credit on UPI; CBDC & interoperability; Cash withdrawal & deposits.
+Topics: Limits & transaction categories; APIs & technical standards; Merchant acceptance & QR; Onboarding & participants; Reconciliation & disputes; Authentication & security; Branding & customer experience; Settlement & clearing; General UPI; Routing & availability; Mandate & recurring payments; UPI Lite, Circle & 123Pay; Credit on UPI; CBDC & interoperability; International & cross-border; Cash withdrawal & deposits.
 
 ### 2. [RuPay](rupay/agents.md)
 199 circulars in 15 topics, FY 2015-16 to FY 2026-27.
-Topics: RuPay insurance & cardholder benefits; RuPay card products & variants; RuPay disputes, chargebacks & arbitration; RuPay compliance & member requirements; RuPay security & fraud prevention; RuPay merchant acceptance & terminals; RuPay specifications & certification; RuPay on UPI & tokenization; RuPay fees, interchange & surcharges; RuPay settlement & clearing; RuPay card issuance & manufacturing; General RUPAY; RuPay international & cross-border; RuPay ATM & cash access; RuPay card servicing & operations.
+Topics: RuPay compliance & member requirements; RuPay insurance & cardholder benefits; RuPay disputes, chargebacks & arbitration; RuPay card products & variants; RuPay security & fraud prevention; RuPay merchant acceptance & terminals; RuPay specifications & certification; RuPay fees, interchange & surcharges; RuPay on UPI & tokenization; RuPay card issuance & manufacturing; RuPay settlement & clearing; General RUPAY; RuPay international & cross-border; RuPay ATM & cash access; RuPay card servicing & operations.

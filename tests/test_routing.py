@@ -3,7 +3,7 @@
 import json
 from typing import Any, Dict, List
 
-from pageindex_rag.answerer import (
+from pageindex_rag.answering import (
     ABSTENTION_PREFIX,
     ANSWER_FALLBACK_PREFIX,
     GroundedAnswerer,
@@ -21,7 +21,7 @@ from pageindex_rag.models import (
     QueryResult,
     RetrievalResult,
 )
-from pageindex_rag.retriever import VectorlessRetriever, fit_pages, fit_skeleton
+from pageindex_rag.retrieval import VectorlessRetriever, fit_pages, fit_skeleton
 from pipeline import CircularsRAGPipeline
 
 

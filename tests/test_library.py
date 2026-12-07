@@ -8,12 +8,24 @@ from batch_index import add_topics
 from pageindex_rag.catalog import PageIndexCatalog
 from pageindex_rag.config import LLMConfig, PipelineConfig
 from pageindex_rag.library import (
-    DEFAULT_PRODUCT_RULES, DEFAULT_ROOT_RULES, NO_RULES, RULES_END, RULES_START, LibraryNavigator, Route,
-    guide_for_prompt, one_line_summary, parse_numbers, products_named, read_choices, read_circulars, read_rules,
+    DEFAULT_PRODUCT_RULES,
+    DEFAULT_ROOT_RULES,
+    NO_RULES,
+    RULES_END,
+    RULES_START,
+    LibraryNavigator,
+    Route,
+    guide_for_prompt,
+    one_line_summary,
+    parse_numbers,
+    products_named,
+    read_choices,
+    read_circulars,
+    read_rules,
     topic_guide_parts,
 )
 from pageindex_rag.models import CatalogEntry, CircularMetadata, DocumentTree, PageContent, PageNode
-from pageindex_rag.retriever import VectorlessRetriever
+from pageindex_rag.retrieval import VectorlessRetriever
 
 
 def _tree(doc_id: str, product: str, number: str, subject: str) -> DocumentTree:
@@ -45,7 +57,7 @@ class _StubLLM:
 
     def chat_json(self, messages: List[Dict[str, str]], **kwargs) -> Dict[str, Any]:
         system, user = messages[0]["content"], messages[1]["content"]
-        if "navigate a library" in system:
+        if "navigate a library" in system or "file a new circular" in system:
             guide = re.search(r"Guide \(([^)]+)\)", user).group(1)
             self.guides.append(guide)
             numbers = {title: int(n) for n, title in re.findall(r"^### (\d+)\. \[(.+?)\]", user, re.MULTILINE)}
@@ -292,3 +304,21 @@ def test_default_output_uses_the_root_library_and_others_their_own(tmp_path: Pat
 
     assert PageIndexCatalog(PROJECT_ROOT / "outputs" / "pageindex").library_dir == PROJECT_ROOT / "library"
     assert PageIndexCatalog(tmp_path).library_dir == tmp_path / "library"
+
+
+def test_filing_a_circular_has_no_topic_limit(tmp_path):
+    topics = ["Limits", "Disputes", "Settlement", "Security", "Branding"]
+    guide = tmp_path / "upi" / "agents.md"
+    guide.parent.mkdir(parents=True)
+    guide.write_text(
+        "\n".join(f"### {n}. [{name}]({name.lower()}/agents.md)" for n, name in enumerate(topics, 1)),
+        encoding="utf-8",
+    )
+    navigator = LibraryNavigator(PipelineConfig(), _StubLLM({"upi/agents.md": topics}), tmp_path)
+
+    filed, _ = navigator.choose(guide, "New circular:")
+    searched, _ = navigator.choose(guide, "User question: x", 2)
+
+    assert [title for title, _ in filed] == topics
+    assert [title for title, _ in searched] == topics[:2]
+

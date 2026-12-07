@@ -3,7 +3,7 @@
 
 import pytest
 
-from pageindex_rag.circular_ids import circular_keys
+from pageindex_rag.common.circular_ids import circular_keys
 
 
 @pytest.mark.parametrize("text, keys", [

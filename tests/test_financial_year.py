@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from pageindex_rag import financial_year as fy
+from pageindex_rag.common import financial_year as fy
 from pageindex_rag.catalog import PageIndexCatalog
 from pageindex_rag.models import CatalogEntry, CircularMetadata, DocumentTree, PageContent
 

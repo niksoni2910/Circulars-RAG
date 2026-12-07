@@ -8,11 +8,11 @@ from typing import Any, Dict, List
 
 from pageindex_rag.config import PipelineConfig, LLMConfig
 from pageindex_rag.catalog import CATALOG_SCHEMA_VERSION, PageIndexCatalog
-from pageindex_rag.llm_client import extract_json
-from pageindex_rag.manifest_sync import plan_sync
+from pageindex_rag.common.llm_client import extract_json
+from pageindex_rag.ingestion.manifest_sync import plan_sync
 from pageindex_rag.models import CatalogEntry
-from pageindex_rag.pdf_extractor import extract_pdf_pages, extract_circular_metadata
-from pageindex_rag.topics import classify_topics, infer_product
+from pageindex_rag.ingestion.pdf_extractor import extract_pdf_pages, extract_circular_metadata
+from pageindex_rag.library import classify_topics, infer_product
 from pipeline import CircularsRAGPipeline
 
 
@@ -272,7 +272,7 @@ def test_end_to_end_llm_tree_and_library_navigation(tmp_path: Path):
     rag = CircularsRAGPipeline(config=cfg)
 
     # Index heuristically first to get doc_id, then re-index with MockLLMClient
-    from pageindex_rag.pdf_extractor import make_doc_id
+    from pageindex_rag.ingestion.pdf_extractor import make_doc_id
     doc_id = make_doc_id(sample_pdf)
     mock_llm = MockLLMClient(target_doc_id=doc_id)
     rag.llm = mock_llm

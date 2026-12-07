@@ -1,5 +1,5 @@
 from pageindex_rag.models import CatalogEntry
-from pageindex_rag.retriever import add_series_years, is_comparison, oldest_first_within_chains
+from pageindex_rag.retrieval import add_series_years, is_comparison, oldest_first_within_chains
 
 
 def _page(doc_id, page, text):

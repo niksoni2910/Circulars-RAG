@@ -8,7 +8,7 @@ from pageindex_rag.catalog import PageIndexCatalog, link_addenda, own_circular_k
 from pageindex_rag.config import LLMConfig, PipelineConfig
 from pageindex_rag.library import Route
 from pageindex_rag.models import CatalogEntry, CircularMetadata, DocumentTree, PageContent, PageNode
-from pageindex_rag.retriever import VectorlessRetriever, add_linked
+from pageindex_rag.retrieval import VectorlessRetriever, add_linked
 
 
 def _entry(doc_id: str, number: str, subject: str, fy: str = "FY 2020-21", product: str = "upi",

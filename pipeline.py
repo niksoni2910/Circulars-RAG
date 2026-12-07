@@ -13,14 +13,18 @@ from pathlib import Path
 from typing import Optional, Dict, Any
 
 from pageindex_rag.config import PipelineConfig
-from pageindex_rag.llm_client import LLMClient
+from pageindex_rag.common.llm_client import LLMClient
 from pageindex_rag.models import DocumentTree, RetrievalResult, QueryResult
-from pageindex_rag.tree_indexer import PageIndexTreeBuilder
+from pageindex_rag.ingestion.tree_indexer import PageIndexTreeBuilder
 from pageindex_rag.catalog import PageIndexCatalog
-from pageindex_rag.retriever import VectorlessRetriever
-from pageindex_rag.answerer import ANSWER_FALLBACK_PREFIX, GroundedAnswerer, is_abstention_or_insufficient
-from pageindex_rag.pdf_extractor import make_doc_id
-from pageindex_rag.topics import infer_product, normalize_product
+from pageindex_rag.retrieval import VectorlessRetriever
+from pageindex_rag.answering import (
+    ANSWER_FALLBACK_PREFIX,
+    GroundedAnswerer,
+    is_abstention_or_insufficient,
+)
+from pageindex_rag.ingestion.pdf_extractor import make_doc_id
+from pageindex_rag.library import infer_product, normalize_product
 
 logger = logging.getLogger(__name__)
 

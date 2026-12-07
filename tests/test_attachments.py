@@ -3,16 +3,19 @@
 from pathlib import Path
 from typing import Any, Dict, List
 
-from pageindex_rag.answerer import relabel_attachment_citations
-from pageindex_rag.archives import unpacked_name
-from pageindex_rag.catalog import PageIndexCatalog, archive_circular, citation_label, entry_circular_keys
-from pageindex_rag.circular_ids import circular_keys
-from pageindex_rag.config import LLMConfig, PipelineConfig
-from pageindex_rag.models import (
-    CatalogEntry, CircularMetadata, DocumentTree, PageContent, PageNode,
+from pageindex_rag.answering import relabel_attachment_citations
+from pageindex_rag.ingestion.archives import unpacked_name
+from pageindex_rag.catalog import (
+    PageIndexCatalog,
+    archive_circular,
+    citation_label,
+    entry_circular_keys,
 )
+from pageindex_rag.common.circular_ids import circular_keys
+from pageindex_rag.config import LLMConfig, PipelineConfig
+from pageindex_rag.models import CatalogEntry, CircularMetadata, DocumentTree, PageContent, PageNode
 from pageindex_rag.library import Route
-from pageindex_rag.retriever import VectorlessRetriever
+from pageindex_rag.retrieval import VectorlessRetriever
 
 OC039_ZIP = "RuPay - OC039 - FY25-26 - Facility to reset password_3785.zip"
 INSURANCE_ZIP = ("23-May-2019 - NPCI - 2019-20 - RuPay - 003 - RuPay Insurance Program "

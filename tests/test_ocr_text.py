@@ -6,7 +6,7 @@ import pymupdf
 import pytest
 
 from pageindex_rag.models import PageContent
-from pageindex_rag.pdf_extractor import (
+from pageindex_rag.ingestion.pdf_extractor import (
     _format_table_markdown,
     clean_ocr_text,
     detect_page_warnings,

@@ -5,13 +5,19 @@ import csv
 from pathlib import Path
 from types import SimpleNamespace
 
-from pageindex_rag.answerer import GroundedAnswerer
+from pageindex_rag.answering import GroundedAnswerer
 from pageindex_rag.catalog import PageIndexCatalog
 from pageindex_rag.config import PipelineConfig
-from pageindex_rag.models import CatalogEntry, CircularMetadata, DocumentTree, PageContent, RetrievalResult
-from pageindex_rag.retriever import VectorlessRetriever
-from pageindex_rag.pdf_extractor import make_doc_id
-from pageindex_rag.rule_registry import RuleRegistry, extract_relationship_candidates
+from pageindex_rag.models import (
+    CatalogEntry,
+    CircularMetadata,
+    DocumentTree,
+    PageContent,
+    RetrievalResult,
+)
+from pageindex_rag.retrieval import VectorlessRetriever
+from pageindex_rag.ingestion.pdf_extractor import make_doc_id
+from pageindex_rag.catalog import RuleRegistry, extract_relationship_candidates
 
 
 def test_verified_relationship_requires_source_and_evidence_page(tmp_path):

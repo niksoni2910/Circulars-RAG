@@ -5,7 +5,7 @@ from pageindex_rag.catalog import PageIndexCatalog
 from pageindex_rag.config import LLMConfig, PipelineConfig
 from pageindex_rag.library import LibraryNavigator, read_choices
 from pageindex_rag.models import CircularMetadata, DocumentTree, PageContent, PageNode
-from pageindex_rag.retriever import VectorlessRetriever
+from pageindex_rag.retrieval import VectorlessRetriever
 
 
 class _TreeLLM:
@@ -160,7 +160,7 @@ def test_context_size_selects_more_topics(tmp_path: Path):
         )
         navigator = LibraryNavigator(config, object(), library_dir)
 
-        def choose(guide, subject, task, max_choices):
+        def choose(guide, subject, max_choices):
             return [
                 (title, folder) for _, title, folder in read_choices(guide)[:max_choices]
             ], "test"

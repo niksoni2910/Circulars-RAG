@@ -5,12 +5,8 @@ from typing import Any, Dict, List
 
 from pageindex_rag.config import PipelineConfig
 from pageindex_rag.models import CircularMetadata, PageContent, PageNode
-from pageindex_rag.tree_indexer import (
-    PageIndexTreeBuilder,
-    _allocate_page_budgets,
-    clean_structure,
-    clip_nodes,
-)
+from pageindex_rag.ingestion.tree_indexer import PageIndexTreeBuilder, _allocate_page_budgets
+from pageindex_rag.ingestion.tree_cleanup import clean_structure, clip_nodes
 
 
 def _node(title: str, start: int, end: int, children=None) -> PageNode:

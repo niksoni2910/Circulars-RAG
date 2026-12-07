@@ -7,99 +7,16 @@ Usage:
 """
 
 import argparse
-import json
-import re
 import sys
 import time
 from pathlib import Path
-from typing import Dict, Iterable, List, Set, Tuple
+from typing import Dict, List, Tuple
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from pipeline import create_pipeline
-from pageindex_rag.library import one_line_summary, read_placements
-from pageindex_rag.term_index import load_term_index
-
-
-_CIRCULAR_LINE = re.compile(
-    r"^(?P<prefix>\d+\.\s.*?\s\|\s[^|]*\|\s)(?P<suffix>.*?\s+\(`(?P<doc_id>[^`]+)`\))$"
-)
-_PLACEMENT_FIELDS = ("topics", "routed_topics", "subtopics", "routed_subtopics")
-
-
-def _placement_snapshot(items: Iterable[dict]) -> Dict[str, Tuple[Tuple[str, ...], ...]]:
-    return {
-        item["doc_id"]: tuple(tuple(item.get(field) or []) for field in _PLACEMENT_FIELDS)
-        for item in items
-    }
-
-
-def _refresh_catalog_descriptions(catalog, descriptions: Dict[str, str]) -> None:
-    data = json.loads(catalog.catalog_path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict) or not isinstance(data.get("circulars"), list):
-        raise ValueError(f"Unexpected catalog format at {catalog.catalog_path}")
-
-    items = data["circulars"]
-    before_placements = _placement_snapshot(items)
-    remaining = set(descriptions)
-    for item in items:
-        doc_id = item.get("doc_id")
-        if doc_id in descriptions:
-            item["doc_description"] = descriptions[doc_id]
-            remaining.discard(doc_id)
-    if remaining:
-        raise ValueError(f"Documents missing from catalog: {', '.join(sorted(remaining))}")
-    if before_placements != _placement_snapshot(items):
-        raise RuntimeError("Catalog topic or subtopic placements changed during summary refresh")
-
-    partial = catalog.catalog_path.with_suffix(".json.part")
-    partial.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-    partial.replace(catalog.catalog_path)
-
-
-def _refresh_library_descriptions(catalog, doc_ids: Set[str]) -> int:
-    library_dir = catalog.library_dir
-    before_placements = read_placements(library_dir)
-    entries = {entry.doc_id: entry for entry in catalog.load_catalog() if entry.doc_id in doc_ids}
-    matched: Set[str] = set()
-    updates = []
-
-    for path in library_dir.rglob("agents.md"):
-        original = path.read_bytes()
-        text = original.decode("utf-8")
-        rewritten: List[str] = []
-        changed = False
-        for line in text.splitlines(keepends=True):
-            content = line.rstrip("\r\n")
-            newline = line[len(content):]
-            match = _CIRCULAR_LINE.match(content)
-            if match and match.group("doc_id") in entries:
-                doc_id = match.group("doc_id")
-                content = (
-                    match.group("prefix")
-                    + one_line_summary(entries[doc_id])
-                    + match.group("suffix")
-                )
-                matched.add(doc_id)
-                changed = True
-            rewritten.append(content + newline)
-        if changed:
-            updates.append((path, "".join(rewritten).encode("utf-8")))
-
-    expected = doc_ids & set(before_placements)
-    if expected != matched:
-        missing = sorted(expected - matched)
-        raise ValueError(f"Could not refresh library descriptions for: {', '.join(missing)}")
-
-    for path, content in updates:
-        partial = path.with_suffix(".md.part")
-        partial.write_bytes(content)
-        partial.replace(path)
-
-    if read_placements(library_dir) != before_placements:
-        raise RuntimeError("Library topic or subtopic placements changed during summary refresh")
-    return len(matched)
+from pageindex_rag.catalog import load_term_index
 
 
 def _section_count(nodes) -> int:
@@ -150,13 +67,15 @@ def main() -> int:
             print(f"[{number}/{len(selected)}] FAIL {entry.doc_id}: {type(exc).__name__}: {exc}", flush=True)
 
     if descriptions:
-        _refresh_catalog_descriptions(catalog, descriptions)
-        updated_ids = set(descriptions)
-        updated_guides = _refresh_library_descriptions(catalog, updated_ids)
+        # Saving the catalog regenerates every library guide from it.
+        catalog.save_catalog([
+            e.model_copy(update={"doc_description": descriptions[e.doc_id]}) if e.doc_id in descriptions else e
+            for e in catalog.load_catalog()
+        ])
         entries = catalog.load_catalog()
         index = load_term_index(catalog.output_dir, catalog.trees_dir, entries)
         print(
-            f"Updated {len(updated_ids)} catalog descriptions, {updated_guides} library entries, "
+            f"Updated {len(descriptions)} catalog descriptions, the library guides, "
             f"and {len(index.sections)} term-index sections.",
             flush=True,
         )

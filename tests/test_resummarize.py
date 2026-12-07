@@ -2,7 +2,7 @@ import pytest
 
 from pageindex_rag.config import PipelineConfig
 from pageindex_rag.models import CircularMetadata, DocumentTree, PageContent, PageNode
-from pageindex_rag.tree_indexer import PageIndexTreeBuilder
+from pageindex_rag.ingestion.tree_indexer import PageIndexTreeBuilder
 
 
 class _SummaryLLM:
@@ -147,3 +147,22 @@ def test_large_section_summaries_are_compacted_for_the_document_description():
     )
 
     assert description == "Search description is complete."
+
+
+def test_indexing_keeps_the_short_summary_when_a_detailed_one_fails():
+    tree = _tree()
+    builder = PageIndexTreeBuilder(
+        PipelineConfig(),
+        _SummaryLLM([
+            "cut", "cut", "cut", "cut",
+            "Member banks must check that the MCC is not 0000.",
+            "This circular sets checks for corporate disbursements.",
+        ]),
+    )
+
+    builder.resummarize_tree(tree, strict=False)
+
+    assert tree.structure[0].summary == "Old section summary."
+    assert tree.structure[0].nodes[0].summary == "Member banks must check that the MCC is not 0000."
+    assert tree.metadata.doc_description == "This circular sets checks for corporate disbursements."
+

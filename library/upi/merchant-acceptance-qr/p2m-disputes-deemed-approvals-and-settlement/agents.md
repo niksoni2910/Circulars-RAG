@@ -1,0 +1,38 @@
+# UPI > Merchant acceptance & QR > P2M disputes, deemed approvals and settlement
+<!-- Generated from the catalog each time it is saved. Edit only the text between the routing-rules markers; it is kept. -->
+
+9 circulars, FY 2016-17 to FY 2026-27. Covers: dispute, deemed, chargeback, settlement, nrp.
+Choose the numbered circulars most likely to hold the answer; each is then read through its PageIndex tree.
+
+## Routing rules
+
+<!-- Hand-written: kept when this file is regenerated. One rule per line. -->
+<!-- routing-rules:start -->
+(none yet)
+<!-- routing-rules:end -->
+
+## Circulars by financial year
+
+### Circulars of FY 2026-27 (April 2026 to March 2027)
+
+1. NPCI/UPI/OC No. 239/2026-27 | 14 October 2026 | UPI — Process for Resolution of MCC Misclassification related disputes. NPCI/UPI/OC No. 239/2026-27, dated 14 October 2026, establishes a framework for resolving MCC Misclassification disputes in UPI domestic transactions where interchange fees apply, excluding RuPay Credit Card on UPI transactions. The process involves stages like Pre-Compliance Filing, Pre-Compliance Response (23 calendar days), Compliance Filing (within 15 calendar days of rejection), and Panel for Resolution of Disputes (PRD) within 90 calendar days. Claims must meet a minimum aggregate amount of INR 10,00,000, calculated per Acquirer Combination. (`UPI_OC_239_FY_26_27_UPI_Process_for_Resolution_of_MCC_Misclassificatio_b587eddb`)
+2. NPCI/UPI/OC No. 241/2026 — 27 | November 04, 2026 | Revision of dispute routing logic for UPI P2M transactions in URCS. NPCI/UPI/OC No. 241/2026, dated November 04, 2026, revises UPI P2M dispute routing logic in URCS, directing all applicable P2M disputes to the Payee PSP instead of the Beneficiary Bank, unless the transaction is a timed-out transaction (Deferred Chargeback with Reason Code 121 or Chargeback with Reason Code 108), Online Refunds, Negative Good Faith Chargeback, TCC, or Complaints Raise. This revision is effective from December 23, 2026, and exceptions exist when the Payee PSP field is blank for IFSC + Account Number-based transactions or the Payee PSP entity is NPI (BHIM Services Limited). Dispute-related settlement entries will be provided to Payee PSP Banks via NTSL settlement cycles, DC1 and DC2. (`UPI_OC_241_FY_26_27_Revision_of_dispute_routing_logic_for_UPI_P2M_tran_dcf28419`)
+3. NPCI/UPI/OC-128A/2026-27 | 3 July 2026 | Addendum to OC-128 Extension of additional response codes under Deemed Debit for mandate execution. This NPCI circular, dated 3 July 2026, updates the Deemed Debit (DD) scenario scope, noting that response codes VH, K1, 59, and VO are now included in the scope, unlike previous exclusions. For IPO, RDS, and SBMD secondary markets (Purpose code ‘01’, ‘25’, ‘76 and MCC 6211), Acquirer/Payee may claim amounts for declines with codes ‘VO’, ‘VH’, ‘VU’, ‘QD’, or ‘VS’ via BGGD in URCS. Conversely, for other OTM use cases (Purpose code ‘01’ and MCC other than 6211), declines with these codes are considered declined, and the changes are effective from 15 July 2026. (`UPI_OC_128A_FY26_27_Addendum_to_OC_128_Extension_of_additional_respons_d5fcbb78`)
+
+### Circulars of FY 2025-26 (April 2025 to March 2026)
+
+4. NPCI/UPI/(OC-201B/2025-26 | 8 October 2025 | Addendum to NPCI/UPI/2024-25/0C 201- Introduction of IoT devices & software on UPI Circle. This NPCI circular, dated 8 October 2025, extends UPI Circle to IoT devices and software profiles under the 'Full Delegation' framework. Key rules include a maximum monthly limit of INR 15,000 per delegation and a maximum per transaction limit of INR 5000 for IoT device app/software, while only domestic P2M transactions are permitted. A new purpose code ‘BH’ is introduced to identify these transactions, and debit transactions using IoT must only be initiated by explicit user action. (`UPI_OC_No_201B_FY_2025_26_Addendum_to_NPCI_UPI_2024_25_OC_201_Introduc_fe825fde`)
+5. NPCI/UPI/OC 208A/2025-26 | Jun 30, 2025 | Addendum to implementation of NRP & PRD Process & arbitration guidelines. NPCI/UPI/OC 208A/2025-26, dated June 30, 2025, automates the NRP process in URCS effective August 15, 2025, discontinuing email communication for NRP verdict status. For P2M transactions, RBI customer compensation confirmation (AC/AT) is implemented in URCS, and if the beneficiary bank does not confirm AC or AT, URCS will process compensation on a deemed acceptance basis. Arbitration fees are now charged after the NRP/PRD verdict for chargebacks raised from October 5, 2024, and the PRD TAT is revised to 5 calendar days from the next day of the NRP Verdict. (`UPI_OC_No_208_A_FY_2025_26_Addendum_to_OC_208_Implementation_of_NRP_PR_d8076f16`)
+6. NPCI/UPI/OC No. 39A/2025-26 | 26 May 2025 | Handling of Deemed Approval (Deemed Acceptance or DA) status in UPI for P2M transaction where Acquiring PSP and Merchant Bank are the same. NPCI/UPI/OC No. 39A/2025-26, dated 26 May 2025, mandates that for P2M transactions where the Acquiring PSP and Merchant Bank are the same, UPI will consider 'Deemed Acceptance' as 'SUCCESS' in Online. These changes, effective from 30 June, 2025, only affect the online switch, while existing RC-RB rules continue for processes like settlement and chargeback. If the merchant bank cannot credit, the beneficiary bank must initiate a credit adjustment/refund/RET after checks, or the merchant bank must retain the funds. (`UPI_OC_No_39_A_FY_2025_26_Handling_of_Deemed_Approval_Deemed_Acceptanc_eb32a37f`)
+
+### Circulars of FY 2024-25 (April 2024 to March 2025)
+
+7. NPCI/UPHOC.No200/2024-25 | 31 July,2024 | Enablement of UPI Mandate feature of Single Block Multiple Debits. NPCI circular NPCI/UPHOC.No200/2024-25, dated July 31, 2024, enables the UPI Mandate feature for Single Block Multiple Debits, allowing pre-authorization for multiple later debits until funds are exhausted or the mandate is revoked. Issuer banks must support this functionality, and the per transaction limit for purpose code 76 is Rs 5 Lakh, while purpose code 77 uses existing UPI limits. This feature is only applicable for P2M category transactions. (`UPI_OC_No_200_FY_24_25_Enablement_of_UPI_Mandate_feature_of_Single_Blo_1dc687e5`)
+
+### Circulars of FY 2023-24 (April 2023 to March 2024)
+
+8. NPCI/UPI/OC/172/2023-24 | 10 October, 2023 | Evidences towards UPI disputes on Small & Offline Merchants. NPCI Circular NPCI/UPI/OC/172/2023-24, dated 10 October, 2023, addresses evidences for UPI disputes on Small & Offline Merchants. For disputes like Goods or Services not received or incorrect fund transfer, the acquiring bank must provide evidence, and it was agreed to accept Acquirer Bank's confirmation as evidence for small and offline merchants where an invoice copy is not generated. (`UPI_OC_172_Evidence_towords_UPI_dispute_on_Small_and_Offline_Merchants_ce0a7e95`)
+
+### Circulars of FY 2016-17 (April 2016 to March 2017)
+
+9. NPCI/UPI/OC No. 07 / 2016-17 | 19th of October 2016 | UPI - Usability enhancements. NPCI/UPI/OC No. 07 / 2016-17, dated October 19, 2016, mandates member banks to route all Meta API transactions to NPCI immediately, except for the Balance Inquiry Meta API transaction. Key enhancements include enabling dynamic QR code functionality, utilizing Merchant White listing for large merchants via "ReqListVae" and "ReqManageVae," and introducing the 'BR' response code for specific account listing declines. Furthermore, the circular details the 'Deemed Approved' concept for P2P credit timeout transactions, requiring member banks to maintain deemed approved ratios below 0.1% at the entity level. (`Circular_07_UPI_Usability_enhancements_939_b00a9152`)

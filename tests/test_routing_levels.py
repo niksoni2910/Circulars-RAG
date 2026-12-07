@@ -5,15 +5,16 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List
 
-from pageindex_rag import financial_year as fy
+from pageindex_rag.common import financial_year as fy
 from pageindex_rag.catalog import PageIndexCatalog, link_series
 from pageindex_rag.config import LLMConfig, PipelineConfig
 from pageindex_rag.library import LibraryNavigator, read_choices, read_circulars, topic_slug
 from pageindex_rag.models import CatalogEntry, CircularMetadata, DocumentTree, PageContent, PageNode
-from pageindex_rag.retriever import VectorlessRetriever, drop_copies, pick_series_year
-from pageindex_rag.term_index import TermIndex, index_words, load_term_index
-from pageindex_rag.topics import classify_subtopics
-from pageindex_rag.tree_indexer import PageIndexTreeBuilder, page_range_nodes
+from pageindex_rag.retrieval import VectorlessRetriever, drop_copies, pick_series_year
+from pageindex_rag.catalog import TermIndex, index_words, load_term_index
+from pageindex_rag.library import classify_subtopics
+from pageindex_rag.ingestion.tree_indexer import PageIndexTreeBuilder
+from pageindex_rag.ingestion.summaries import page_range_nodes
 
 INSURANCE = "RuPay insurance & cardholder benefits"
 
@@ -111,7 +112,7 @@ def test_subtopics_by_keywords_and_the_last_takes_the_rest():
     assert classify_subtopics(INSURANCE, "Annexure B - Frequently Asked Questions 2024-25") == [
         "Insurance FAQs and benefit tables (Annexure B)"]
     assert classify_subtopics(INSURANCE, "Something else entirely") == ["Other insurance and benefit circulars"]
-    assert classify_subtopics("Limits & transaction categories", "anything") == []
+    assert classify_subtopics("Credit on UPI", "anything") == []
 
 
 def _insurance_catalog(tmp_path: Path) -> PageIndexCatalog:
@@ -147,7 +148,7 @@ class _NavLLM:
         self.prompts.append(user)
         if "back-of-book index" in system:
             return {"terms": self.terms}
-        if "navigate a library" in system:
+        if "navigate a library" in system or "file a new circular" in system:
             guide = re.search(r"Guide \(([^)]+)\)", user).group(1)
             numbers = {title: int(n) for n, title in re.findall(r"^### (\d+)\. \[(.+?)\]", user, re.MULTILINE)}
             return {"choices": [numbers[t] for t in self.folders.get(guide, []) if t in numbers]}

@@ -33,11 +33,11 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from pipeline import create_pipeline, CircularsRAGPipeline
-from pageindex_rag.pdf_extractor import make_doc_id
-from pageindex_rag.manifest_sync import MANIFEST_NAME, plan_sync, reuse_tree
-from pageindex_rag.rule_registry import extract_relationship_candidates
-from pageindex_rag.topics import topic_subtopics
-from pageindex_rag.tree_indexer import page_range_nodes
+from pageindex_rag.ingestion.pdf_extractor import make_doc_id
+from pageindex_rag.ingestion.manifest_sync import MANIFEST_NAME, plan_sync, reuse_tree
+from pageindex_rag.catalog import extract_relationship_candidates
+from pageindex_rag.library import topic_subtopics
+from pageindex_rag.ingestion.summaries import page_range_nodes
 
 
 def find_pdfs(folder: Path) -> List[Path]:

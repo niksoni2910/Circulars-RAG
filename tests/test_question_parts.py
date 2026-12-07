@@ -1,5 +1,5 @@
 from pageindex_rag.config import PipelineConfig
-from pageindex_rag.retriever import VectorlessRetriever
+from pageindex_rag.retrieval import VectorlessRetriever
 
 
 class _LLM:
